@@ -1,0 +1,22 @@
+task_name: zhihu_open_write_article
+description: 第一阶段知乎 baseline：打开知乎，检测登录状态，尝试进入写文章页面。
+steps:
+  - name: open_zhihu_home
+    action: open_page
+    params:
+      url: https://www.zhihu.com/
+  - name: wait_home_body
+    action: wait_for
+    params:
+      selector: body
+      timeout_ms: 15000
+      state: visible
+  - name: open_write_page
+    action: open_page
+    params:
+      url: https://zhuanlan.zhihu.com/write
+fallback:
+  planner: true
+  vision: true
+  windows: false
+

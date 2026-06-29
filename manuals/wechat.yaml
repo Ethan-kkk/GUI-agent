@@ -1,0 +1,8 @@
+task_name: wechat_service_account_placeholder
+description: 微信客户端任务占位 manual。第一阶段仅保留任务入口，后续接入 Windows-MCP/UIA 与视觉兜底后补全。
+steps: []
+fallback:
+  planner: true
+  vision: true
+  windows: true
+

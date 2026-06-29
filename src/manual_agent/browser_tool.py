@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+
+@dataclass(slots=True)
+class BrowserToolConfig:
+    headless: bool = False
+    user_data_dir: str | Path | None = ".browser-data/zhihu"
+    slow_mo_ms: int = 50
+    default_timeout_ms: int = 15000
+    viewport: dict[str, int] | None = None
+
+
+class BrowserTool:
+    """Thin async Playwright wrapper used by baseline and executor."""
+
+    def __init__(self, config: BrowserToolConfig | None = None) -> None:
+        self.config = config or BrowserToolConfig()
+        self._playwright: Any = None
+        self._browser: Any = None
+        self.context: Any = None
+        self.page: Any = None
+
+    async def start(self) -> None:
+        if self.context:
+            return
+
+        from playwright.async_api import async_playwright
+
+        self._playwright = await async_playwright().start()
+        launch_options = {
+            "headless": self.config.headless,
+            "slow_mo": self.config.slow_mo_ms,
+            "args": ["--disable-blink-features=AutomationControlled"],
+        }
+
+        if self.config.user_data_dir:
+            user_data_dir = Path(self.config.user_data_dir)
+            user_data_dir.mkdir(parents=True, exist_ok=True)
+            self.context = await self._playwright.chromium.launch_persistent_context(
+                user_data_dir=str(user_data_dir),
+                viewport=self.config.viewport,
+                **launch_options,
+            )
+        else:
+            self._browser = await self._playwright.chromium.launch(**launch_options)
+            self.context = await self._browser.new_context(viewport=self.config.viewport)
+
+        self.context.set_default_timeout(self.config.default_timeout_ms)
+        self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
+
+    async def close(self) -> None:
+        if self.context:
+            await self.context.close()
+            self.context = None
+            self.page = None
+        if self._browser:
+            await self._browser.close()
+            self._browser = None
+        if self._playwright:
+            await self._playwright.stop()
+            self._playwright = None
+
+    async def open_page(self, url: str, wait_until: str = "domcontentloaded") -> str:
+        page = self._ensure_page()
+        await page.goto(url, wait_until=wait_until)
+        return page.url
+
+    async def click(self, selector: str, timeout_ms: int | None = None) -> None:
+        page = self._ensure_page()
+        await page.locator(selector).first.click(timeout=timeout_ms or self.config.default_timeout_ms)
+
+    async def fill(self, selector: str, text: str, timeout_ms: int | None = None) -> None:
+        page = self._ensure_page()
+        await page.locator(selector).first.fill(text, timeout=timeout_ms or self.config.default_timeout_ms)
+
+    async def get_text(self, selector: str = "body", timeout_ms: int | None = None) -> str:
+        locator = await self.find_element(selector, timeout_ms=timeout_ms)
+        if locator is None:
+            return ""
+        return await locator.inner_text()
+
+    async def find_element(self, selector: str, timeout_ms: int | None = None) -> Any | None:
+        page = self._ensure_page()
+        locator = page.locator(selector).first
+        try:
+            await locator.wait_for(
+                state="attached",
+                timeout=timeout_ms or self.config.default_timeout_ms,
+            )
+        except Exception:
+            return None
+        return locator
+
+    async def element_exists(
+        self,
+        selector: str,
+        timeout_ms: int | None = 1000,
+        state: str = "visible",
+    ) -> bool:
+        page = self._ensure_page()
+        try:
+            await page.locator(selector).first.wait_for(state=state, timeout=timeout_ms)
+        except Exception:
+            return False
+        return True
+
+    async def wait_for(self, selector: str, timeout_ms: int | None = None, state: str = "visible") -> bool:
+        page = self._ensure_page()
+        await page.locator(selector).first.wait_for(
+            state=state,
+            timeout=timeout_ms or self.config.default_timeout_ms,
+        )
+        return True
+
+    def _ensure_page(self) -> Any:
+        if not self.page:
+            raise RuntimeError("BrowserTool is not started. Call start() first.")
+        return self.page
+
+    async def __aenter__(self) -> "BrowserTool":
+        await self.start()
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        await self.close()
+

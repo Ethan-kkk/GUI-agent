@@ -1,0 +1,8 @@
+task_name: wps_write_document_placeholder
+description: WPS 客户端任务占位 manual。第一阶段不写死客户端流程，后续接入 Windows-MCP/UIA 后补全。
+steps: []
+fallback:
+  planner: true
+  vision: true
+  windows: true
+
