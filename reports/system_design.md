@@ -35,6 +35,7 @@ LLM 的职责是自然语言任务理解和工具计划生成，不直接乱点�
 - `executor.py`：保留统一执行入口。加载 manual 步骤并映射到 browser/windows/vision 工具；没有可执行步骤时调用 planner stub；最终才进入 fallback stub。
 - `tool_runtime.py`：MCP-style 通用工具实现层，包含 browser/manual/log/candidate/desktop/vision 原语，不包含站点专用公共工具。
 - `manual_candidate.py`：记录“候选补丁”，只有确认 apply 后才写入正式 manual，避免错误经验自动污染手册。
+- `manual_executor.py` 在步骤成功且 fallback selector 命中时自动生成候选补丁；候选只进入日志，必须显式 `manual_candidate_apply` 才会修改 YAML。
 - `browser_tool.py`：封装 Playwright async API，提供 `open_page`、`click`、`fill`、`get_text`、`find_element`、`element_exists`、`wait_for`。
 - `windows_tool.py`：预留 Windows-MCP/UIA 接口，包括 `open_app`、`click_element`、`type_text`、`get_ui_tree`、`wait_for_element`。
 - `vision_tool.py`：预留 UI-TARS/multimodal fallback 接口，包括 `screenshot`、`locate_element_by_text`、`click_by_coordinates`、`analyze_screen`。

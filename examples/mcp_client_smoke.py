@@ -49,6 +49,7 @@ async def run(args: argparse.Namespace) -> int:
                 "manual_run",
                 "manual_validate",
                 "manual_candidate_list",
+                "manual_candidate_create",
                 "log_recent_tool_calls",
                 "desktop_observe",
                 "vision_analyze_screen",

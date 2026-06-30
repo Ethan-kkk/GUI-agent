@@ -272,6 +272,35 @@ class ManualAgentTools:
             lambda: {"candidates": self.candidate_manager.list(include_resolved=include_resolved)},
         )
 
+    async def manual_candidate_create(
+        self,
+        target_manual: str,
+        summary: str,
+        proposed_patch: dict[str, Any],
+        evidence: dict[str, Any] | None = None,
+        confidence: float = 0.0,
+        fingerprint: str | None = None,
+    ) -> dict[str, Any]:
+        return await self.call_tool(
+            "manual_candidate_create",
+            {
+                "target_manual": target_manual,
+                "summary": summary,
+                "proposed_patch": proposed_patch,
+                "evidence": evidence or {},
+                "confidence": confidence,
+                "fingerprint": fingerprint,
+            },
+            lambda: self.candidate_manager.create(
+                target_manual=target_manual,
+                summary=summary,
+                proposed_patch=proposed_patch,
+                evidence=evidence or {},
+                confidence=confidence,
+                fingerprint=fingerprint,
+            ).to_dict(),
+        )
+
     async def manual_candidate_get(self, candidate_id: str) -> dict[str, Any]:
         return await self.call_tool(
             "manual_candidate_get",

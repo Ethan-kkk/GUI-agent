@@ -95,6 +95,26 @@ async def manual_candidate_list(include_resolved: bool = False) -> dict[str, Any
 
 
 @mcp.tool()
+async def manual_candidate_create(
+    target_manual: str,
+    summary: str,
+    proposed_patch: dict[str, Any],
+    evidence: dict[str, Any] | None = None,
+    confidence: float = 0.0,
+    fingerprint: str | None = None,
+) -> dict[str, Any]:
+    """Create a manual update candidate without mutating the target manual."""
+    return await tools.manual_candidate_create(
+        target_manual=target_manual,
+        summary=summary,
+        proposed_patch=proposed_patch,
+        evidence=evidence or {},
+        confidence=confidence,
+        fingerprint=fingerprint,
+    )
+
+
+@mcp.tool()
 async def manual_candidate_get(candidate_id: str) -> dict[str, Any]:
     """Read one manual update candidate."""
     return await tools.manual_candidate_get(candidate_id)

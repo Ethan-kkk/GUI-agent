@@ -79,7 +79,7 @@ python examples/mcp_client_smoke.py --with-browser
 - `manual_get(name)`
 - `manual_validate(name)`
 - `manual_run(name, args, dry_run=True)`
-- `manual_candidate_list/get/apply/reject(...)`
+- `manual_candidate_create/list/get/apply/reject(...)`
 - `log_recent_tool_calls()`
 - `log_failure_screenshots()`
 - `manual_stats()`
@@ -87,6 +87,8 @@ python examples/mcp_client_smoke.py --with-browser
 - `vision_screenshot()` / `vision_analyze_screen()`
 
 默认 MCP 工具列表不暴露 `zhihu_*`、`wps_*`、`wechat_*` 这类站点/应用专用工具。领域知识应放进 `manuals/`，由 `manual_run()` 执行。
+
+当 `manual_run()` 成功执行某一步且命中 fallback selector 时，系统会自动生成一条 manual candidate，建议把该 selector 提升优先级。candidate 只写入候选日志，不会自动修改正式 YAML；确认后再调用 `manual_candidate_apply(candidate_id)`。
 
 `browser_observe()` 返回压缩页面状态，包括 URL、标题、body 摘要、可交互元素摘要和弹窗文本，不返回完整 HTML。
 

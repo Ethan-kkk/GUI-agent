@@ -175,6 +175,15 @@ class ManualRunner:
                 selectors_used=selectors_used,
             )
             await self._check_success_conditions(manual, step, context, outputs, result)
+            candidate = self._maybe_create_fallback_candidate(
+                manual_name=manual_name,
+                manual=manual,
+                step=step,
+                context=context,
+                result=result,
+            )
+            if candidate:
+                result["manual_candidate"] = candidate
             self.step_logger.finish_step(
                 record,
                 success=True,
@@ -629,6 +638,97 @@ class ManualRunner:
         selector_key = step.get("selector_key")
         if selector_key:
             selectors_used[str(selector_key)] = selector
+
+    def _maybe_create_fallback_candidate(
+        self,
+        manual_name: str,
+        manual: dict[str, Any],
+        step: dict[str, Any],
+        context: dict[str, Any],
+        result: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        if not self.candidate_manager:
+            return None
+        if result.get("skipped"):
+            return None
+        fallback_index = result.get("fallback_index")
+        if not isinstance(fallback_index, int) or fallback_index <= 0:
+            return None
+        selector_key = step.get("selector_key")
+        selector_used = result.get("selector_used")
+        if not selector_key or not selector_used:
+            return None
+
+        proposed_selector = self._promote_selector_candidate(
+            manual,
+            str(selector_key),
+            str(selector_used),
+        )
+        if not proposed_selector:
+            return None
+
+        step_name = step.get("name") or "manual_step"
+        fingerprint = f"fallback-selector::{manual_name}::{selector_key}::{selector_used}"
+        candidate = self.candidate_manager.create(
+            target_manual=manual_name,
+            summary=(
+                f"步骤 {step_name} 成功命中 fallback selector，建议将 "
+                f"{selector_key} 的 selector 优先级前移。"
+            ),
+            proposed_patch={
+                "operation": "merge_selectors",
+                "target_manual": manual_name,
+                "selectors": {str(selector_key): proposed_selector},
+            },
+            evidence={
+                "source": "manual_runner_fallback_hit",
+                "manual_name": manual_name,
+                "task_name": manual.get("task_name"),
+                "step_name": step_name,
+                "tool": step.get("tool"),
+                "selector_key": selector_key,
+                "selector_used": selector_used,
+                "fallback_index": fallback_index,
+                "url": self.browser.page.url if self.browser.page else None,
+                "success_conditions": step.get("success_conditions", step.get("success_condition")),
+                "dry_run": context.get("dry_run", True),
+            },
+            confidence=0.72,
+            fingerprint=fingerprint,
+        )
+        return candidate.to_dict()
+
+    def _promote_selector_candidate(
+        self,
+        manual: dict[str, Any],
+        selector_key: str,
+        selector_used: str,
+    ) -> dict[str, Any] | None:
+        selector_data = (manual.get("selectors") or {}).get(selector_key)
+        if not selector_data:
+            return None
+
+        current_primary: str | None = None
+        current_fallbacks: list[str] = []
+        if isinstance(selector_data, str):
+            current_primary = selector_data
+        elif isinstance(selector_data, list):
+            current_fallbacks = [str(item) for item in selector_data]
+        elif isinstance(selector_data, dict):
+            primary = selector_data.get("primary")
+            if primary:
+                current_primary = str(primary)
+            fallback = selector_data.get("fallback") or selector_data.get("fallback_selectors") or []
+            current_fallbacks = [str(item) for item in fallback]
+        else:
+            return None
+
+        fallback_values = []
+        if current_primary and current_primary != selector_used:
+            fallback_values.append(current_primary)
+        fallback_values.extend(item for item in current_fallbacks if item != selector_used)
+        deduped_fallbacks = list(dict.fromkeys(fallback_values))
+        return {"primary": selector_used, "fallback": deduped_fallbacks}
 
     async def _capture_failure_screenshot(self, step_name: str, step: dict[str, Any]) -> Path | None:
         handlers = step.get("failure_handlers") or step.get("failure_handling")

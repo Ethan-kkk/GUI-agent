@@ -18,6 +18,7 @@ class ManualCandidate:
     proposed_patch: dict[str, Any]
     evidence: dict[str, Any] = field(default_factory=dict)
     confidence: float = 0.0
+    fingerprint: str | None = None
     status: str = "pending"
     created_at: str = field(default_factory=now_iso)
     updated_at: str | None = None
@@ -48,7 +49,12 @@ class ManualCandidateManager:
         proposed_patch: dict[str, Any],
         evidence: dict[str, Any] | None = None,
         confidence: float = 0.0,
+        fingerprint: str | None = None,
     ) -> ManualCandidate:
+        if fingerprint:
+            existing = self.find_pending_by_fingerprint(fingerprint)
+            if existing:
+                return ManualCandidate(**existing)
         candidate = ManualCandidate(
             candidate_id=str(uuid.uuid4()),
             target_manual=target_manual,
@@ -56,10 +62,17 @@ class ManualCandidateManager:
             proposed_patch=proposed_patch,
             evidence=evidence or {},
             confidence=confidence,
+            fingerprint=fingerprint,
         )
         with self.log_path.open("a", encoding="utf-8") as file:
             file.write(json.dumps(candidate.to_dict(), ensure_ascii=False) + "\n")
         return candidate
+
+    def find_pending_by_fingerprint(self, fingerprint: str) -> dict[str, Any] | None:
+        for candidate in self.list(include_resolved=False):
+            if candidate.get("fingerprint") == fingerprint:
+                return candidate
+        return None
 
     def list(self, include_resolved: bool = False) -> list[dict[str, Any]]:
         statuses = self._read_statuses()
