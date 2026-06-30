@@ -36,6 +36,8 @@ class ManualRunConfig:
     step_log_path: Path = Path("logs/manual_steps.jsonl")
     max_observe_text_chars: int = 1200
     max_observe_elements: int = 40
+    detect_human_blockers: bool = True
+    screenshot_on_human_checkpoint: bool = True
 
 
 @dataclass
@@ -43,11 +45,16 @@ class ManualRunResult:
     success: bool
     manual_name: str
     task_name: str
+    status: str = "success"
     dry_run: bool = True
     outputs: dict[str, Any] = field(default_factory=dict)
     steps: list[dict[str, Any]] = field(default_factory=list)
     failed_step: str | None = None
     error_message: str | None = None
+    needs_human: bool = False
+    human_reason: str | None = None
+    resume_hint: str | None = None
+    screenshot_path: str | None = None
     skipped_steps: list[str] = field(default_factory=list)
     selectors_used: dict[str, str] = field(default_factory=dict)
 
@@ -117,11 +124,40 @@ class ManualRunner:
                 steps.append({"step_name": step_name, **result})
                 if result.get("skipped"):
                     skipped_steps.append(step_name)
+                if result.get("needs_human"):
+                    human_checkpoint = result.get("human_checkpoint") or {}
+                    resume = {
+                        "manual_name": manual_name,
+                        "task_name": task_name,
+                        "current_step": step_name,
+                        "suggested_next_step_index": index + 1,
+                        "instruction": "人工完成登录/验证后，可让 agent 重新观察页面并继续调用后续 manual 或重试当前 manual。",
+                    }
+                    human_checkpoint["resume"] = resume
+                    outputs["human_checkpoint"] = human_checkpoint
+                    return ManualRunResult(
+                        success=False,
+                        manual_name=manual_name,
+                        task_name=task_name,
+                        status="needs_human",
+                        dry_run=dry_run,
+                        outputs=outputs,
+                        steps=steps,
+                        failed_step=step_name,
+                        error_message=human_checkpoint.get("reason") or result.get("human_reason"),
+                        needs_human=True,
+                        human_reason=human_checkpoint.get("reason") or result.get("human_reason"),
+                        resume_hint=human_checkpoint.get("resume_hint") or result.get("resume_hint"),
+                        screenshot_path=human_checkpoint.get("screenshot_path"),
+                        skipped_steps=skipped_steps,
+                        selectors_used=selectors_used,
+                    )
 
             return ManualRunResult(
                 success=True,
                 manual_name=manual_name,
                 task_name=task_name,
+                status="success",
                 dry_run=dry_run,
                 outputs=outputs,
                 steps=steps,
@@ -137,6 +173,7 @@ class ManualRunner:
                 success=False,
                 manual_name=manual_name,
                 task_name=task_name,
+                status="failed",
                 dry_run=dry_run,
                 outputs=outputs,
                 steps=steps,
@@ -184,6 +221,12 @@ class ManualRunner:
             )
             if candidate:
                 result["manual_candidate"] = candidate
+            human_checkpoint = await self._detect_human_checkpoint(manual, step, context)
+            if human_checkpoint.get("needs_human"):
+                result["needs_human"] = True
+                result["human_reason"] = human_checkpoint.get("reason")
+                result["resume_hint"] = human_checkpoint.get("resume_hint")
+                result["human_checkpoint"] = human_checkpoint
             self.step_logger.finish_step(
                 record,
                 success=True,
@@ -740,6 +783,56 @@ class ManualRunner:
             return await self.browser.screenshot(self._screenshot_path(step_name))
         except Exception:
             return None
+
+    async def _detect_human_checkpoint(
+        self,
+        manual: dict[str, Any],
+        step: dict[str, Any],
+        context: dict[str, Any],
+    ) -> dict[str, Any]:
+        if not self.config.detect_human_blockers:
+            return {"needs_human": False}
+
+        manual_config = manual.get("human_checkpoints") or {}
+        if manual_config.get("enabled", True) is False:
+            return {"needs_human": False}
+        if step.get("human_checkpoint", True) is False:
+            return {"needs_human": False}
+
+        extra_keywords = manual_config.get("detect_texts") or []
+        if step.get("human_checkpoint_detect_texts"):
+            extra_keywords = [*extra_keywords, *step["human_checkpoint_detect_texts"]]
+
+        result = await self.browser.detect_blockers(extra_keywords=extra_keywords)
+        if not result.get("needs_human"):
+            return result
+
+        step_name = step.get("name") or "manual_step"
+        screenshot_path: Path | None = None
+        if self.config.screenshot_on_human_checkpoint and self.browser.page:
+            try:
+                screenshot_path = await self.browser.screenshot(
+                    self._screenshot_path(f"{step_name}_needs_human")
+                )
+            except Exception:
+                screenshot_path = None
+
+        result.update(
+            {
+                "status": "needs_human",
+                "step_name": step_name,
+                "tool": step.get("tool"),
+                "screenshot_path": str(screenshot_path) if screenshot_path else None,
+                "resume_hint": result.get("resume_hint")
+                or "请在当前浏览器中完成人工操作，然后重新调用 manual_run 继续。",
+            }
+        )
+        self.logger.warning(
+            "Manual run needs human intervention at step %s: %s",
+            step_name,
+            result.get("reason"),
+        )
+        return result
 
     def _screenshot_path(self, step_name: str) -> Path:
         safe_name = "".join(char if char.isalnum() else "_" for char in step_name).strip("_")

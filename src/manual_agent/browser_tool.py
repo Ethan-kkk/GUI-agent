@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from manual_agent.human_checkpoint import detect_human_blocker
+
 
 @dataclass(slots=True)
 class BrowserToolConfig:
@@ -198,6 +200,23 @@ class BrowserTool:
             {"maxTextChars": max_text_chars, "maxElements": max_elements},
         )
         return snapshot
+
+    async def detect_blockers(
+        self,
+        max_text_chars: int = 2000,
+        max_elements: int = 80,
+        extra_keywords: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Detect login/captcha/anti-bot states that should pause for a human."""
+        snapshot = await self.observe(max_text_chars=max_text_chars, max_elements=max_elements)
+        result = detect_human_blocker(snapshot, extra_keywords=extra_keywords)
+        data = result.to_dict()
+        data["snapshot"] = {
+            "url": snapshot.get("url"),
+            "title": snapshot.get("title"),
+            "modals": snapshot.get("modals"),
+        }
+        return data
 
     def _ensure_page(self) -> Any:
         if not self.page:

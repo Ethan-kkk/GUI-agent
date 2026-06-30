@@ -115,6 +115,35 @@ class ManualAgentTools:
         await self.browser.start()
         return await self.browser.observe(max_text_chars=max_text_chars, max_elements=max_elements)
 
+    async def browser_detect_blockers(
+        self,
+        max_text_chars: int = 2000,
+        max_elements: int = 80,
+        extra_keywords: list[str] | None = None,
+    ) -> dict[str, Any]:
+        return await self.call_tool(
+            "browser_detect_blockers",
+            {
+                "max_text_chars": max_text_chars,
+                "max_elements": max_elements,
+                "extra_keywords": extra_keywords or [],
+            },
+            lambda: self._browser_detect_blockers(max_text_chars, max_elements, extra_keywords),
+        )
+
+    async def _browser_detect_blockers(
+        self,
+        max_text_chars: int = 2000,
+        max_elements: int = 80,
+        extra_keywords: list[str] | None = None,
+    ) -> dict[str, Any]:
+        await self.browser.start()
+        return await self.browser.detect_blockers(
+            max_text_chars=max_text_chars,
+            max_elements=max_elements,
+            extra_keywords=extra_keywords,
+        )
+
     async def browser_click_text(self, text: str, exact: bool = False) -> dict[str, Any]:
         return await self.call_tool(
             "browser_click_text",
@@ -254,6 +283,7 @@ class ManualAgentTools:
             wait_until=args.get("wait_until", self.config.wait_until),
             screenshot_dir=self.config.logs_dir / "screenshots",
             step_log_path=self.config.logs_dir / "manual_steps.jsonl",
+            detect_human_blockers=bool(args.get("detect_human_blockers", True)),
         )
         runner = ManualRunner(
             browser=self.browser,

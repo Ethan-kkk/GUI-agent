@@ -43,6 +43,7 @@ async def run(args: argparse.Namespace) -> int:
             required = {
                 "browser_open_url",
                 "browser_observe",
+                "browser_detect_blockers",
                 "browser_wait_for_selector",
                 "manual_list",
                 "manual_get",

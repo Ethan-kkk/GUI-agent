@@ -25,6 +25,20 @@ async def browser_observe(max_text_chars: int = 1200, max_elements: int = 40) ->
 
 
 @mcp.tool()
+async def browser_detect_blockers(
+    max_text_chars: int = 2000,
+    max_elements: int = 80,
+    extra_keywords: list[str] | None = None,
+) -> dict[str, Any]:
+    """Detect login/captcha/anti-bot states that should pause for a human."""
+    return await tools.browser_detect_blockers(
+        max_text_chars=max_text_chars,
+        max_elements=max_elements,
+        extra_keywords=extra_keywords or [],
+    )
+
+
+@mcp.tool()
 async def browser_click_text(text: str, exact: bool = False) -> dict[str, Any]:
     """Click the first visible element matching text."""
     return await tools.browser_click_text(text=text, exact=exact)

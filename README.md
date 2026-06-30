@@ -69,6 +69,7 @@ python examples/mcp_client_smoke.py --with-browser
 
 - `browser_open_url(url)`
 - `browser_observe()`
+- `browser_detect_blockers()`
 - `browser_click_text(text)`
 - `browser_click_selector(selector)`
 - `browser_fill_selector(selector, value)`
@@ -89,6 +90,8 @@ python examples/mcp_client_smoke.py --with-browser
 默认 MCP 工具列表不暴露 `zhihu_*`、`wps_*`、`wechat_*` 这类站点/应用专用工具。领域知识应放进 `manuals/`，由 `manual_run()` 执行。
 
 当 `manual_run()` 成功执行某一步且命中 fallback selector 时，系统会自动生成一条 manual candidate，建议把该 selector 提升优先级。candidate 只写入候选日志，不会自动修改正式 YAML；确认后再调用 `manual_candidate_apply(candidate_id)`。
+
+当页面出现登录、验证码、安全验证或访问异常时，`manual_run()` 会返回 `status=needs_human`，并尽量保存截图到 `logs/screenshots/`。这不是自动绕过反爬，而是让上层 Agent 提示用户在当前浏览器里完成登录/验证，之后再继续观察或重试 manual。
 
 `browser_observe()` 返回压缩页面状态，包括 URL、标题、body 摘要、可交互元素摘要和弹窗文本，不返回完整 HTML。
 
