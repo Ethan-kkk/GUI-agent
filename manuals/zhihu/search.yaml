@@ -1,0 +1,20 @@
+task_name: zhihu_search
+description: 知乎搜索子任务 manual，供 zhihu_search 工具复用和后续沉淀 selector。
+steps:
+- name: open_search_page
+  tool: browser_open_url
+  args:
+    url_template: https://www.zhihu.com/search?type=content&q={keyword}
+  success_condition:
+    url_contains: zhihu.com/search
+  failure_handlers:
+  - screenshot
+- name: collect_results
+  tool: browser_observe
+  selector_candidates:
+  - a[href*="zhihu.com"]
+  - .SearchResult-Card a
+  success_condition:
+    min_results: 1
+  failure_handlers:
+  - screenshot

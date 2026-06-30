@@ -1,8 +1,17 @@
-# 操作手册增强型 GUI Agent
+# Manual-Augmented Desktop/Web MCP Server
 
-这是一个第一阶段技术预研框架，目标是用“操作手册/领域知识”增强通用 GUI Agent 的桌面和网页操控能力，减少重复截图理解、减少大模型调用，并提升速度与稳定性。
+这是一个“操作手册增强型桌面/网页自动化 MCP 能力层”。项目最终形态不是知乎自动发文脚本，而是一个可被 OpenCode / Hermes / Pi 或其他开源 Agent 调用的 MCP Server。
 
-当前阶段只包含项目框架、Playwright 浏览器 baseline、manual 管理、evaluator 日志，以及 Windows/UIA 和视觉兜底接口 stub。
+核心目标是把浏览器自动化、Windows 桌面自动化、视觉兜底、manual 经验复用、日志评测等能力封装成可组合 tools。知乎完整闭环只是第一个 benchmark，用来验证工具层能否操作真实网页、复用操作手册、记录指标，并组合出新任务。
+
+当前阶段已经包含：
+
+- 通用 Playwright browser tools。
+- manual 读取与执行能力。
+- 知乎 domain tools 与完整 benchmark。
+- MCP Server 最小入口。
+- Windows/UIA 和视觉兜底 stub。
+- tool call / step / experiment 日志。
 
 ## 安装
 
@@ -11,6 +20,7 @@
 ```powershell
 conda env create -f environment.yml
 conda activate manual-agent
+pip install -e .
 playwright install chromium
 ```
 
@@ -18,7 +28,108 @@ playwright install chromium
 
 ```powershell
 pip install -r requirements.txt
+pip install -e .
 playwright install chromium
+```
+
+如果要运行 MCP Server，请确保安装了 MCP SDK：
+
+```powershell
+pip install -r requirements.txt
+```
+
+## MCP Server
+
+启动 stdio MCP Server：
+
+```powershell
+python -m manual_agent.mcp_server
+```
+
+启动 streamable HTTP MCP Server：
+
+```powershell
+python -m manual_agent.mcp_server --transport streamable-http
+```
+
+用 MCP stdio client 做最小端到端验证：
+
+```powershell
+python examples/mcp_client_smoke.py
+```
+
+如需同时验证 `browser_observe()` 可启动浏览器：
+
+```powershell
+python examples/mcp_client_smoke.py --with-browser
+```
+
+当前暴露的工具包括：
+
+- `browser_open_url(url)`
+- `browser_observe()`
+- `browser_click_text(text)`
+- `browser_click_selector(selector)`
+- `browser_fill_selector(selector, value)`
+- `browser_press(key)`
+- `browser_screenshot()`
+- `manual_list()`
+- `manual_get(name)`
+- `manual_run(name, args, dry_run=True)`
+- `zhihu_search(keyword)`
+- `zhihu_open_article(title_or_index=1)`
+- `zhihu_like_current_article(dry_run=True, confirm=False)`
+- `zhihu_favorite_current_article(dry_run=True, confirm=False)`
+- `zhihu_upvote_current_article(dry_run=True, confirm=False)`
+- `zhihu_comment_current_article(text, dry_run=True, confirm=False)`
+- `zhihu_open_editor()`
+- `zhihu_fill_article(title, body, image_path=None)`
+- `zhihu_publish_current_article(dry_run=True, explicit_publish=False)`
+- `zhihu_run_full_benchmark(...)`
+
+`browser_observe()` 返回压缩页面状态，包括 URL、标题、body 摘要、可交互元素摘要和弹窗文本，不返回完整 HTML。
+
+每个工具调用会写入：
+
+- `logs/tool_calls.jsonl`
+
+字段包括 `run_id`、`tool_name`、`arguments`、`start_time`、`end_time`、`duration`、`success`、`skipped`、`error_message`、`screenshot_on_failure`、`llm_enabled`、`llm_calls`、`token_usage`。
+
+## 可组合知乎工具示例
+
+任务 A：“在知乎搜索 AI Agent，打开第一篇文章并收藏。”
+
+工具组合：
+
+```text
+zhihu_search("AI Agent")
+zhihu_open_article(1)
+zhihu_favorite_current_article(dry_run=True)
+```
+
+本地示例：
+
+```powershell
+python examples/zhihu_search_and_like_via_mcp.py --keyword "AI Agent"
+```
+
+任务 B：“在知乎写一篇文章并发布，然后搜出来评论。”
+
+工具组合：
+
+```text
+zhihu_open_editor()
+zhihu_fill_article(title, body, image_path)
+zhihu_publish_current_article(dry_run=True)
+zhihu_search(title)
+zhihu_open_article(title)
+zhihu_comment_current_article(comment)
+```
+
+本地 benchmark 示例：
+
+```powershell
+python examples/zhihu_full_benchmark_via_mcp.py --dry-run
 ```
 
 ## 运行知乎 baseline
@@ -35,12 +146,110 @@ python experiments/run_zhihu_baseline.py
 python experiments/run_zhihu_baseline.py --login-wait-seconds 120
 python experiments/run_zhihu_baseline.py --keep-open --keep-open-seconds 120
 python experiments/run_zhihu_baseline.py --headless
+python experiments/run_zhihu_baseline.py --timeout-ms 90000 --goto-retries 2
 ```
 
 运行结果会写入：
 
 - `logs/evaluator_runs.jsonl`
 - `logs/manual_agent.log`
+
+如果知乎首页打开较慢并出现 `Page.goto: Timeout ... exceeded`，优先增加 `--timeout-ms` 和 `--goto-retries`。默认脚本会在最后一次导航超时后继续检测当前页面状态；如需严格失败，可加 `--strict-navigation`。
+
+## 运行知乎发文 MVP
+
+知乎发文 MVP 会打开写文章页面，填写测试标题、正文和本地生成的配图，并检测发布按钮。默认是 `dry_run=True`，不会点击发布：
+
+```powershell
+python experiments/run_zhihu_publish_mvp.py
+```
+
+常用参数：
+
+```powershell
+python experiments/run_zhihu_publish_mvp.py --pause-on-success
+python experiments/run_zhihu_publish_mvp.py --keep-open --keep-open-seconds 120
+python experiments/run_zhihu_publish_mvp.py --draft-ready-wait-ms 10000 --pause-on-success
+python experiments/run_zhihu_publish_mvp.py --image-upload-wait-ms 60000 --pause-on-success
+python experiments/run_zhihu_publish_mvp.py --image-insert-position after_body --pause-on-success
+python experiments/run_zhihu_publish_mvp.py --title "AI Agent 如何改变桌面自动化"
+python experiments/run_zhihu_publish_mvp.py --body-file .\article.txt
+```
+
+`--pause-on-success` 会在任务成功后让浏览器停留在当前页面，直到你在终端按 Enter。
+`--image-insert-position` 控制配图插入位置：`after_body` 表示正文末尾，`before_body` 表示正文开头，`current_cursor` 表示保持当前光标位置。默认是 `after_body`。
+如果知乎提示“草稿加载中，请等待加载完成后再次修改”，可以把 `--draft-ready-wait-ms` 调大一些；脚本会自动识别这个弹窗并点击其中安全的“确定”。
+如果图片出现预览但随后提示上传失败，优先使用 `--image-upload-wait-ms 60000` 观察完整上传结果；脚本会检测“上传失败、网络错误、重试”等页面提示。
+
+真实发布需要同时传入 `--no-dry-run` 和 `--explicit-publish`：
+
+```powershell
+python experiments/run_zhihu_publish_mvp.py --no-dry-run --explicit-publish
+```
+
+发文 MVP 会写入这些诊断文件：
+
+- `logs/zhihu_article_steps.jsonl`：每一步的耗时、成功状态、失败原因和命中的 selector。
+- `logs/screenshots/`：步骤失败时的页面截图。
+- `logs/artifacts/`：本地生成的 SVG/PNG 配图。
+- `manuals/zhihu.yaml`：运行成功后写回实际命中的发文流程选择器。
+
+## 运行知乎完整闭环
+
+完整闭环会复用发文 MVP，并继续支持搜索文章、打开文章、检测评论入口、检测点赞/收藏/赞同按钮。默认仍然是 dry-run，不会真实发布、评论或点击社交按钮：
+
+```powershell
+python experiments/run_zhihu_baseline.py --workflow full_chain
+python experiments/run_zhihu_manual.py
+```
+
+如果 dry-run 没有真实发布文章，后续搜索/打开文章会在未提供目标时自动跳过；也可以传入已有文章用于验证后半段流程：
+
+```powershell
+python experiments/run_zhihu_baseline.py --workflow full_chain --target-title "已有文章标题"
+python experiments/run_zhihu_manual.py --target-url "https://zhuanlan.zhihu.com/p/..."
+```
+
+只调试已发布文章的评论、点赞、收藏、赞同流程时，可以跳过写文章阶段：
+
+```powershell
+python experiments/run_zhihu_manual.py --skip-publish --target-url "https://zhuanlan.zhihu.com/p/..." --dry-run
+python experiments/run_zhihu_baseline.py --workflow full_chain --skip-publish --target-url "https://zhuanlan.zhihu.com/p/..." --dry-run
+```
+
+真实副作用需要分步确认：
+
+```powershell
+python experiments/run_zhihu_baseline.py --workflow full_chain --no-dry-run --explicit-publish
+python experiments/run_zhihu_manual.py --no-dry-run --explicit-publish --confirm-comment --confirm-social
+```
+
+参数含义：
+
+- `--explicit-publish`：允许真实点击发布。
+- `--confirm-comment`：允许真实发表评论。
+- `--confirm-social`：允许真实点赞、收藏、赞同。
+
+## Baseline / Manual / MCP Tool 对比实验
+
+对比实验默认跑 `baseline`、`manual`、`mcp_tool` 三种模式，且默认 dry-run：
+
+```powershell
+python experiments/run_zhihu_compare.py --runs 5
+```
+
+只跑 MCP tool 模式：
+
+```powershell
+python experiments/run_zhihu_compare.py --runs 1 --modes mcp_tool --skip-publish --target-url "https://zhuanlan.zhihu.com/p/..."
+```
+
+结果会写入：
+
+- `logs/experiment_results.jsonl`
+- `reports/zhihu_experiment_report.md`
+
+如果传入真实副作用参数且 `runs > 1`，脚本会拒绝运行；只有明确加 `--allow-repeat-real-actions` 才允许多次真实发布/互动。
 
 ## 项目结构
 
@@ -70,11 +279,14 @@ fallback:
   windows: false
 ```
 
-第一阶段只提供知乎 baseline manual；WPS 和微信仅保留占位 manual，后续接入 Windows-MCP/UIA 与视觉兜底后再扩展。
+当前已经提供知乎 baseline manual、完整链路 manual，以及 `manuals/zhihu/search.yaml`、`manuals/zhihu/article_actions.yaml`、`manuals/zhihu/publish_article.yaml` 等子任务 manual。WPS 和微信仍保留占位 manual，后续接入 Windows-MCP/UIA 与视觉兜底后再扩展。
 
 ## 模块说明
 
 - `browser_tool.py`：Playwright 封装，提供打开页面、点击、输入、取文本、查找元素、等待元素等基础动作。
+- `tool_runtime.py`：MCP-style 工具实现层，browser/manual/zhihu tools 和 examples 共用这里的函数。
+- `mcp_server.py`：FastMCP Server 入口，把工具层暴露给外部 Agent。
+- `llm_planner.py`：自然语言到 tool plan 的 planner stub，不直接控制网页或鼠标。
 - `manual_manager.py`：读取、写入、列出 YAML/JSON 操作手册，并按任务名获取步骤。
 - `executor.py`：统一执行接口，优先 manual，其次 planner stub，最后 fallback stub。
 - `windows_tool.py`：Windows-MCP/UIA 预留接口。
@@ -82,4 +294,3 @@ fallback:
 - `evaluator.py`：记录任务耗时、token 消耗、成功状态和失败原因。
 
 更多架构说明见 [reports/system_design.md](reports/system_design.md)。
-

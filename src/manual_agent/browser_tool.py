@@ -10,7 +10,7 @@ class BrowserToolConfig:
     headless: bool = False
     user_data_dir: str | Path | None = ".browser-data/zhihu"
     slow_mo_ms: int = 50
-    default_timeout_ms: int = 15000
+    default_timeout_ms: int = 60000
     viewport: dict[str, int] | None = None
 
 
@@ -64,9 +64,18 @@ class BrowserTool:
             await self._playwright.stop()
             self._playwright = None
 
-    async def open_page(self, url: str, wait_until: str = "domcontentloaded") -> str:
+    async def open_page(
+        self,
+        url: str,
+        wait_until: str = "domcontentloaded",
+        timeout_ms: int | None = None,
+    ) -> str:
         page = self._ensure_page()
-        await page.goto(url, wait_until=wait_until)
+        await page.goto(
+            url,
+            wait_until=wait_until,
+            timeout=timeout_ms or self.config.default_timeout_ms,
+        )
         return page.url
 
     async def click(self, selector: str, timeout_ms: int | None = None) -> None:
@@ -76,6 +85,10 @@ class BrowserTool:
     async def fill(self, selector: str, text: str, timeout_ms: int | None = None) -> None:
         page = self._ensure_page()
         await page.locator(selector).first.fill(text, timeout=timeout_ms or self.config.default_timeout_ms)
+
+    async def press(self, key: str) -> None:
+        page = self._ensure_page()
+        await page.keyboard.press(key)
 
     async def get_text(self, selector: str = "body", timeout_ms: int | None = None) -> str:
         locator = await self.find_element(selector, timeout_ms=timeout_ms)
@@ -116,6 +129,76 @@ class BrowserTool:
         )
         return True
 
+    async def screenshot(self, path: str | Path, full_page: bool = True) -> Path:
+        page = self._ensure_page()
+        target_path = Path(path)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        await page.screenshot(path=str(target_path), full_page=full_page)
+        return target_path
+
+    async def observe(self, max_text_chars: int = 1200, max_elements: int = 40) -> dict[str, Any]:
+        """Return a compact DOM-derived page state for planners and logs."""
+        page = self._ensure_page()
+        snapshot = await page.evaluate(
+            """
+            ({ maxTextChars, maxElements }) => {
+              const clean = (value) => (value || "").replace(/\\s+/g, " ").trim();
+              const elementSummary = (element, index) => {
+                const rect = element.getBoundingClientRect();
+                const text = clean(
+                  element.innerText ||
+                  element.value ||
+                  element.getAttribute("aria-label") ||
+                  element.getAttribute("placeholder") ||
+                  element.getAttribute("title") ||
+                  ""
+                );
+                return {
+                  index,
+                  tag: element.tagName.toLowerCase(),
+                  text: text.slice(0, 80),
+                  role: element.getAttribute("role"),
+                  aria_label: element.getAttribute("aria-label"),
+                  placeholder: element.getAttribute("placeholder"),
+                  title: element.getAttribute("title"),
+                  disabled: Boolean(element.disabled || element.getAttribute("aria-disabled") === "true"),
+                  href: element.href || element.getAttribute("href"),
+                  visible: rect.width > 0 && rect.height > 0,
+                };
+              };
+              const candidates = Array.from(
+                document.querySelectorAll(
+                  "a,button,input,textarea,[contenteditable='true'],[role='button'],[role='textbox']"
+                )
+              )
+                .filter((element) => {
+                  const rect = element.getBoundingClientRect();
+                  return rect.width > 0 && rect.height > 0;
+                })
+                .slice(0, maxElements)
+                .map(elementSummary);
+              const modalCandidates = Array.from(
+                document.querySelectorAll(".Modal-content,[role='dialog'],.Modal")
+              )
+                .filter((element) => {
+                  const rect = element.getBoundingClientRect();
+                  return rect.width > 0 && rect.height > 0;
+                })
+                .slice(0, 3)
+                .map((element) => clean(element.innerText).slice(0, 500));
+              return {
+                url: location.href,
+                title: document.title,
+                body_text: clean(document.body.innerText).slice(0, maxTextChars),
+                interactive_elements: candidates,
+                modals: modalCandidates,
+              };
+            }
+            """,
+            {"maxTextChars": max_text_chars, "maxElements": max_elements},
+        )
+        return snapshot
+
     def _ensure_page(self) -> Any:
         if not self.page:
             raise RuntimeError("BrowserTool is not started. Call start() first.")
@@ -127,4 +210,3 @@ class BrowserTool:
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         await self.close()
-

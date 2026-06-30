@@ -1,0 +1,62 @@
+task_name: zhihu_article_actions
+description: 知乎文章页评论、喜欢、收藏、赞同子任务 manual。
+selectors:
+  comment_entry:
+    primary: button:has-text("评论")
+    fallback:
+    - '[role="button"]:has-text("评论")'
+    - text=添加评论
+  comment_editor:
+    primary: .Modal-content .public-DraftEditor-content[contenteditable="true"]
+    fallback:
+    - .Modal-content [contenteditable="true"][role="textbox"]
+    - .Editable [contenteditable="true"]
+  comment_submit:
+    primary: .Modal-content button:has-text("发布")
+    fallback:
+    - '[role="button"]:has-text("发布")'
+  like_button:
+    primary: button[aria-label*="喜欢"]
+    fallback:
+    - button:has-text("喜欢")
+  favorite_button:
+    primary: button[aria-label*="收藏"]
+    fallback:
+    - button:has-text("收藏")
+  upvote_button:
+    primary: button[aria-label*="赞同"]
+    fallback:
+    - button:has-text("赞同")
+steps:
+- name: comment_current_article
+  tool: zhihu_comment_current_article
+  success_condition:
+    selector_visible: comment_editor
+  skipped_condition:
+    dry_run_without_confirm: true
+  failure_handlers:
+  - screenshot
+- name: like_current_article
+  tool: zhihu_like_current_article
+  success_condition:
+    selector_visible: like_button
+  skipped_condition:
+    button_disabled: true
+  failure_handlers:
+  - screenshot
+- name: favorite_current_article
+  tool: zhihu_favorite_current_article
+  success_condition:
+    selector_visible: favorite_button
+  skipped_condition:
+    button_disabled: true
+  failure_handlers:
+  - screenshot
+- name: upvote_current_article
+  tool: zhihu_upvote_current_article
+  success_condition:
+    selector_visible: upvote_button
+  skipped_condition:
+    button_disabled: true
+  failure_handlers:
+  - screenshot

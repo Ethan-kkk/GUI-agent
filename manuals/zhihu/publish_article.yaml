@@ -1,0 +1,52 @@
+task_name: zhihu_publish_article
+description: 知乎写文章与发布子任务 manual。
+safety:
+  publish_requires: explicit_publish
+selectors:
+  editor_hint:
+    primary: textarea[placeholder*="标题"]
+    fallback:
+    - input[placeholder*="标题"]
+    - button:has-text("发布")
+  title:
+    primary: textarea[placeholder*="标题"]
+    fallback:
+    - textarea[placeholder*="请输入标题"]
+    - input[placeholder*="标题"]
+  body:
+    primary: .DraftEditor-editorContainer [contenteditable="true"]
+    fallback:
+    - .public-DraftEditor-content[contenteditable="true"]
+    - '[contenteditable="true"]:not([data-placeholder*="标题"])'
+  image_upload:
+    primary: button_then_input:button[aria-label*="图片"] -> input[type="file"][accept*="image"]
+    fallback:
+    - input[type="file"][accept*="image"]
+    - input[type="file"]
+  publish_button:
+    primary: button:has-text("发布")
+    fallback:
+    - '[role="button"]:has-text("发布")'
+steps:
+- name: open_editor
+  tool: zhihu_open_editor
+  success_condition:
+    selector_visible: editor_hint
+  failure_handlers:
+  - screenshot
+- name: fill_article
+  tool: zhihu_fill_article
+  success_condition:
+    selectors_visible:
+    - title
+    - body
+  failure_handlers:
+  - screenshot
+- name: publish_current_article
+  tool: zhihu_publish_current_article
+  success_condition:
+    selector_visible: publish_button
+  skipped_condition:
+    dry_run_or_missing_explicit_publish: true
+  failure_handlers:
+  - screenshot

@@ -21,7 +21,7 @@ class ManualManager:
             return []
         return sorted(
             path
-            for path in self.manual_dir.iterdir()
+            for path in self.manual_dir.rglob("*")
             if path.is_file() and path.suffix.lower() in self.SUPPORTED_SUFFIXES
         )
 
@@ -29,8 +29,19 @@ class ManualManager:
         candidate = Path(path_or_name)
         if candidate.exists():
             return candidate
-        if candidate.is_absolute() or candidate.parent != Path("."):
+        if candidate.is_absolute():
             return candidate
+        if candidate.parent != Path("."):
+            manual_path = self.manual_dir / candidate
+            if manual_path.exists():
+                return manual_path
+            if manual_path.suffix:
+                return manual_path
+            for suffix in (".yaml", ".yml", ".json"):
+                suffixed_path = self.manual_dir / f"{candidate}{suffix}"
+                if suffixed_path.exists():
+                    return suffixed_path
+            return self.manual_dir / f"{candidate}.yaml"
 
         if candidate.suffix:
             manual_path = self.manual_dir / candidate

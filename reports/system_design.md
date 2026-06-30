@@ -1,5 +1,13 @@
 # 操作手册增强型 GUI Agent 第一阶段系统设计
 
+## 0. 产品定位更新
+
+本项目最终产品形态是 **Manual-Augmented Desktop/Web MCP Server**，而不是单一网站自动化脚本。系统本体是一个可被 OpenCode / Hermes / Pi 或其他开源 Agent 调用的 MCP 能力层，负责暴露通用浏览器工具、manual 工具、领域工具、Windows/UIA stub、视觉兜底 stub 和日志评测能力。
+
+知乎完整闭环是第一个 benchmark，用来验证这些 MCP tools 是否能组合完成真实网页任务。后续任务不应该继续沉淀为大脚本，而应该拆成可组合工具，例如 `zhihu_search`、`zhihu_open_article`、`zhihu_favorite_current_article`、`zhihu_comment_current_article`、`zhihu_open_editor`、`zhihu_fill_article` 和 `zhihu_publish_current_article`。
+
+LLM 的职责是自然语言任务理解和工具计划生成，不直接乱点网页。默认执行层仍然优先使用 Playwright/DOM；Windows 客户端后续接 Windows-MCP/UIA；视觉模型和 UI-TARS 只作为 fallback。
+
 ## 1. 背景与目标
 
 本项目面向“AI 桌面操控能力特化”任务，核心思路是把领域操作经验沉淀为可复用的“操作手册”，让 Agent 在网页和桌面软件中优先执行确定性步骤，减少重复截图理解、减少大模型调用、提升速度与稳定性。
@@ -52,4 +60,3 @@
 ## 6. 第一阶段边界
 
 第一阶段不接真实大模型 API，不接真实 Windows-MCP，不接真实 UI-TARS，也不把知乎、WPS、微信完整流程一次性写死。当前重点是保证代码结构清晰、接口可扩展、baseline 可运行、实验日志可沉淀。
-

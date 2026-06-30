@@ -1,6 +1,7 @@
 .browser-data/
 __pycache__/
 *.py[cod]
+*.egg-info/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
@@ -9,4 +10,9 @@ env/
 venv/
 logs/*.log
 logs/*.jsonl
+logs/artifacts/*
+logs/screenshots/*
+!logs/artifacts/.gitkeep
+!logs/screenshots/.gitkeep
 condaenv.*.requirements.txt
+.vscode/
