@@ -126,7 +126,9 @@ def run(args: argparse.Namespace) -> int:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Compare Zhihu baseline, manual, and MCP tool workflows.")
+    parser = argparse.ArgumentParser(
+        description="Compare Zhihu baseline, direct manual, and manual_run MCP-style workflows."
+    )
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--modes", default="baseline,manual,mcp_tool")
     parser.add_argument("--workflow", choices=["publish_mvp", "full_chain"], default="full_chain")

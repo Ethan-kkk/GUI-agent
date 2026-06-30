@@ -1,62 +1,131 @@
 task_name: zhihu_article_actions
-description: 知乎文章页评论、喜欢、收藏、赞同子任务 manual。
+description: 知乎文章页评论、喜欢、收藏、赞同检测/执行 manual。默认 dry_run 只检测入口，不产生互动副作用。
+args_schema:
+  comment_text:
+    type: string
+    required: false
+  confirm_comment:
+    type: boolean
+    required: false
+  confirm_social:
+    type: boolean
+    required: false
+safety:
+  comment_requires: confirm_comment
+  social_requires: confirm_social
 selectors:
   comment_entry:
     primary: button:has-text("评论")
     fallback:
     - '[role="button"]:has-text("评论")'
     - text=添加评论
+    - text=写下你的评论
   comment_editor:
     primary: .Modal-content .public-DraftEditor-content[contenteditable="true"]
     fallback:
     - .Modal-content [contenteditable="true"][role="textbox"]
-    - .Editable [contenteditable="true"]
+    - .Modal-content [contenteditable="true"]
+    - textarea[placeholder*="评论"]
+    - input[placeholder*="评论"]
   comment_submit:
     primary: .Modal-content button:has-text("发布")
     fallback:
+    - button:has-text("发布评论")
+    - button:has-text("发表评论")
     - '[role="button"]:has-text("发布")'
   like_button:
     primary: button[aria-label*="喜欢"]
     fallback:
     - button:has-text("喜欢")
+    - '[role="button"]:has-text("喜欢")'
+    - button[aria-label*="点赞"]
   favorite_button:
     primary: button[aria-label*="收藏"]
     fallback:
     - button:has-text("收藏")
+    - '[role="button"]:has-text("收藏")'
   upvote_button:
     primary: button[aria-label*="赞同"]
     fallback:
     - button:has-text("赞同")
+    - '[role="button"]:has-text("赞同")'
 steps:
-- name: comment_current_article
-  tool: zhihu_comment_current_article
-  success_condition:
-    selector_visible: comment_editor
-  skipped_condition:
-    dry_run_without_confirm: true
+- name: detect_comment_entry
+  tool: browser_wait_for_selector
+  selector_key: comment_entry
+  success_conditions:
+  - selector_visible: comment_entry
   failure_handlers:
   - screenshot
-- name: like_current_article
-  tool: zhihu_like_current_article
-  success_condition:
-    selector_visible: like_button
-  skipped_condition:
-    button_disabled: true
+- name: open_comment_editor
+  tool: browser_click_selector
+  selector_key: comment_entry
+  safety:
+    skip_when_dry_run: true
+    confirm_arg: confirm_comment
+    validate_selector_on_skip: false
   failure_handlers:
   - screenshot
-- name: favorite_current_article
-  tool: zhihu_favorite_current_article
-  success_condition:
-    selector_visible: favorite_button
-  skipped_condition:
-    button_disabled: true
+- name: fill_comment
+  tool: browser_fill_selector
+  selector_key: comment_editor
+  value_template: "{comment_text}"
+  safety:
+    skip_when_dry_run: true
+    confirm_arg: confirm_comment
+    validate_selector_on_skip: false
   failure_handlers:
   - screenshot
-- name: upvote_current_article
-  tool: zhihu_upvote_current_article
-  success_condition:
-    selector_visible: upvote_button
-  skipped_condition:
-    button_disabled: true
+- name: submit_comment
+  tool: browser_click_selector
+  selector_key: comment_submit
+  safety:
+    skip_when_dry_run: true
+    confirm_arg: confirm_comment
+  failure_handlers:
+  - screenshot
+- name: detect_like_button
+  tool: browser_wait_for_selector
+  selector_key: like_button
+  success_conditions:
+  - selector_visible: like_button
+  failure_handlers:
+  - screenshot
+- name: like_article
+  tool: browser_click_selector
+  selector_key: like_button
+  safety:
+    skip_when_dry_run: true
+    confirm_arg: confirm_social
+  failure_handlers:
+  - screenshot
+- name: detect_favorite_button
+  tool: browser_wait_for_selector
+  selector_key: favorite_button
+  success_conditions:
+  - selector_visible: favorite_button
+  failure_handlers:
+  - screenshot
+- name: favorite_article
+  tool: browser_click_selector
+  selector_key: favorite_button
+  safety:
+    skip_when_dry_run: true
+    confirm_arg: confirm_social
+  failure_handlers:
+  - screenshot
+- name: detect_upvote_button
+  tool: browser_wait_for_selector
+  selector_key: upvote_button
+  success_conditions:
+  - selector_visible: upvote_button
+  failure_handlers:
+  - screenshot
+- name: upvote_article
+  tool: browser_click_selector
+  selector_key: upvote_button
+  safety:
+    skip_when_dry_run: true
+    confirm_arg: confirm_social
   failure_handlers:
   - screenshot

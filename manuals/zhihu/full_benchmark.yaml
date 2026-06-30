@@ -1,0 +1,56 @@
+task_name: zhihu_full_benchmark
+description: 知乎 benchmark 编排 manual。它组合发文和文章页动作，验证 manual_run 能替代站点专用 MCP 工具。
+args_schema:
+  title:
+    type: string
+    required: false
+  body:
+    type: string
+    required: false
+  target_url:
+    type: string
+    required: false
+  skip_publish:
+    type: boolean
+    required: false
+defaults:
+  title: AI Agent 如何改变桌面自动化
+  body: 这是一篇由操作手册增强型 GUI Agent 自动填写的测试文章。它用于验证 manual 驱动执行、日志记录和安全 dry-run 机制。
+  comment_text: 这是一条由操作手册增强型 GUI Agent 自动化流程生成的测试评论。
+  image_path: ""
+  target_url: ""
+  skip_publish: false
+  explicit_publish: false
+  confirm_comment: false
+  confirm_social: false
+steps:
+- name: publish_article_manual
+  tool: manual_run
+  manual: zhihu/publish_article
+  skip_if_arg_true: skip_publish
+  args:
+    title: "{title}"
+    body: "{body}"
+    image_path: "{image_path}"
+    explicit_publish: "{explicit_publish}"
+  output_key: publish_result
+  failure_handlers:
+  - screenshot
+- name: open_target_article_when_provided
+  tool: browser_open_url
+  skip_if_missing_arg: target_url
+  args:
+    url_template: "{target_url}"
+  failure_handlers:
+  - screenshot
+- name: article_actions_manual
+  tool: manual_run
+  manual: zhihu/article_actions
+  skip_if_dry_run_and_missing_arg: target_url
+  args:
+    comment_text: "{comment_text}"
+    confirm_comment: "{confirm_comment}"
+    confirm_social: "{confirm_social}"
+  output_key: article_actions_result
+  failure_handlers:
+  - screenshot

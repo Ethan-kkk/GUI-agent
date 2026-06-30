@@ -43,17 +43,22 @@ async def run(args: argparse.Namespace) -> int:
             required = {
                 "browser_open_url",
                 "browser_observe",
+                "browser_wait_for_selector",
                 "manual_list",
                 "manual_get",
                 "manual_run",
-                "zhihu_search",
-                "zhihu_open_article",
-                "zhihu_favorite_current_article",
-                "zhihu_run_full_benchmark",
+                "manual_validate",
+                "manual_candidate_list",
+                "log_recent_tool_calls",
+                "desktop_observe",
+                "vision_analyze_screen",
             }
             missing = sorted(required - set(tool_names))
             if missing:
                 raise RuntimeError(f"MCP server missing expected tool(s): {missing}")
+            leaked_domain_tools = [name for name in tool_names if name.startswith(("zhihu_", "wps_", "wechat_"))]
+            if leaked_domain_tools:
+                raise RuntimeError(f"MCP server exposes domain-specific tools: {leaked_domain_tools}")
 
             manual_list = await session.call_tool("manual_list", {})
             if manual_list.isError:

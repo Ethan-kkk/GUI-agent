@@ -6,8 +6,6 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from manual_agent.tool_runtime import ManualAgentTools, ToolRuntimeConfig
-from manual_agent.zhihu_workflow import DEFAULT_COMMENT_TEXT
-from manual_agent.zhihu_writer import DEFAULT_ARTICLE_BODY, DEFAULT_ARTICLE_TITLE
 
 
 mcp = FastMCP("manual-augmented-desktop-web")
@@ -51,6 +49,16 @@ async def browser_press(key: str) -> dict[str, Any]:
 
 
 @mcp.tool()
+async def browser_wait_for_selector(
+    selector: str,
+    state: str = "visible",
+    timeout_ms: int | None = None,
+) -> dict[str, Any]:
+    """Wait until a selector reaches the requested Playwright state."""
+    return await tools.browser_wait_for_selector(selector=selector, state=state, timeout_ms=timeout_ms)
+
+
+@mcp.tool()
 async def browser_screenshot(path: str | None = None, full_page: bool = True) -> dict[str, Any]:
     """Capture a browser screenshot."""
     return await tools.browser_screenshot(path=path, full_page=full_page)
@@ -64,8 +72,14 @@ async def manual_list() -> dict[str, Any]:
 
 @mcp.tool()
 async def manual_get(name: str) -> dict[str, Any]:
-    """Read a manual by name, for example zhihu."""
+    """Read a manual by name, for example zhihu/search."""
     return await tools.manual_get(name)
+
+
+@mcp.tool()
+async def manual_validate(name: str) -> dict[str, Any]:
+    """Validate that a manual only uses supported generic primitives."""
+    return await tools.manual_validate(name)
 
 
 @mcp.tool()
@@ -75,97 +89,93 @@ async def manual_run(name: str, args: dict[str, Any] | None = None, dry_run: boo
 
 
 @mcp.tool()
-async def zhihu_search(keyword: str) -> dict[str, Any]:
-    """Search Zhihu content and return compact result candidates."""
-    return await tools.zhihu_search(keyword)
+async def manual_candidate_list(include_resolved: bool = False) -> dict[str, Any]:
+    """List pending manual update candidates."""
+    return await tools.manual_candidate_list(include_resolved=include_resolved)
 
 
 @mcp.tool()
-async def zhihu_open_article(title_or_index: str | int = 1) -> dict[str, Any]:
-    """Open a Zhihu article from current search results by index or title."""
-    return await tools.zhihu_open_article(title_or_index)
+async def manual_candidate_get(candidate_id: str) -> dict[str, Any]:
+    """Read one manual update candidate."""
+    return await tools.manual_candidate_get(candidate_id)
 
 
 @mcp.tool()
-async def zhihu_like_current_article(dry_run: bool = True, confirm: bool = False) -> dict[str, Any]:
-    """Detect or click the current article's like button."""
-    return await tools.zhihu_like_current_article(dry_run=dry_run, confirm=confirm)
+async def manual_candidate_apply(candidate_id: str) -> dict[str, Any]:
+    """Apply one confirmed manual update candidate to YAML."""
+    return await tools.manual_candidate_apply(candidate_id)
 
 
 @mcp.tool()
-async def zhihu_favorite_current_article(dry_run: bool = True, confirm: bool = False) -> dict[str, Any]:
-    """Detect or click the current article's favorite button."""
-    return await tools.zhihu_favorite_current_article(dry_run=dry_run, confirm=confirm)
+async def manual_candidate_reject(candidate_id: str, reason: str | None = None) -> dict[str, Any]:
+    """Reject one manual update candidate."""
+    return await tools.manual_candidate_reject(candidate_id, reason=reason)
 
 
 @mcp.tool()
-async def zhihu_upvote_current_article(dry_run: bool = True, confirm: bool = False) -> dict[str, Any]:
-    """Detect or click the current article's upvote/赞同 button."""
-    return await tools.zhihu_upvote_current_article(dry_run=dry_run, confirm=confirm)
+async def log_recent_tool_calls(limit: int = 20) -> dict[str, Any]:
+    """Return recent MCP tool call records."""
+    return await tools.log_recent_tool_calls(limit=limit)
 
 
 @mcp.tool()
-async def zhihu_comment_current_article(
-    text: str = DEFAULT_COMMENT_TEXT,
-    dry_run: bool = True,
-    confirm: bool = False,
-) -> dict[str, Any]:
-    """Detect or submit a comment on the current article."""
-    return await tools.zhihu_comment_current_article(text=text, dry_run=dry_run, confirm=confirm)
+async def log_failure_screenshots(limit: int = 20) -> dict[str, Any]:
+    """Return recent failure screenshot files."""
+    return await tools.log_failure_screenshots(limit=limit)
 
 
 @mcp.tool()
-async def zhihu_open_editor() -> dict[str, Any]:
-    """Open the Zhihu article editor."""
-    return await tools.zhihu_open_editor()
+async def manual_stats(limit: int = 200) -> dict[str, Any]:
+    """Summarize recent manual_run success and fallback usage."""
+    return await tools.manual_stats(limit=limit)
 
 
 @mcp.tool()
-async def zhihu_fill_article(
-    title: str = DEFAULT_ARTICLE_TITLE,
-    body: str = DEFAULT_ARTICLE_BODY,
-    image_path: str | None = None,
-) -> dict[str, Any]:
-    """Fill current Zhihu editor with title/body and optional/generated image."""
-    return await tools.zhihu_fill_article(title=title, body=body, image_path=image_path)
+async def desktop_open_app(app_name: str) -> dict[str, Any]:
+    """Reserved desktop primitive for Windows-MCP/UIA integration."""
+    return await tools.desktop_open_app(app_name)
 
 
 @mcp.tool()
-async def zhihu_publish_current_article(
-    dry_run: bool = True,
-    explicit_publish: bool = False,
-) -> dict[str, Any]:
-    """Detect or click the current Zhihu editor publish button."""
-    return await tools.zhihu_publish_current_article(
-        dry_run=dry_run,
-        explicit_publish=explicit_publish,
-    )
+async def desktop_click_element(element: str) -> dict[str, Any]:
+    """Reserved desktop primitive for clicking a UIA element."""
+    return await tools.desktop_click_element(element)
 
 
 @mcp.tool()
-async def zhihu_run_full_benchmark(
-    title: str = DEFAULT_ARTICLE_TITLE,
-    body: str = DEFAULT_ARTICLE_BODY,
-    comment_text: str = DEFAULT_COMMENT_TEXT,
-    dry_run: bool = True,
-    explicit_publish: bool = False,
-    confirm_comment: bool = False,
-    confirm_social: bool = False,
-    target_url: str | None = None,
-    skip_publish: bool = False,
-) -> dict[str, Any]:
-    """Run the Zhihu benchmark by composing domain tools."""
-    return await tools.zhihu_run_full_benchmark(
-        title=title,
-        body=body,
-        comment_text=comment_text,
-        dry_run=dry_run,
-        explicit_publish=explicit_publish,
-        confirm_comment=confirm_comment,
-        confirm_social=confirm_social,
-        target_url=target_url,
-        skip_publish=skip_publish,
-    )
+async def desktop_type_text(text: str, element: str | None = None) -> dict[str, Any]:
+    """Reserved desktop primitive for typing into a UIA element."""
+    return await tools.desktop_type_text(text=text, element=element)
+
+
+@mcp.tool()
+async def desktop_observe() -> dict[str, Any]:
+    """Reserved desktop primitive for returning a UI tree."""
+    return await tools.desktop_observe()
+
+
+@mcp.tool()
+async def vision_screenshot(output_path: str | None = None) -> dict[str, Any]:
+    """Reserved visual fallback screenshot primitive."""
+    return await tools.vision_screenshot(output_path=output_path)
+
+
+@mcp.tool()
+async def vision_locate_text(text: str) -> dict[str, Any]:
+    """Reserved visual fallback text-location primitive."""
+    return await tools.vision_locate_text(text)
+
+
+@mcp.tool()
+async def vision_click_coordinates(x: int, y: int) -> dict[str, Any]:
+    """Reserved visual fallback coordinate-click primitive."""
+    return await tools.vision_click_coordinates(x=x, y=y)
+
+
+@mcp.tool()
+async def vision_analyze_screen(instruction: str | None = None) -> dict[str, Any]:
+    """Reserved visual fallback screen-analysis primitive."""
+    return await tools.vision_analyze_screen(instruction=instruction)
 
 
 def parse_args() -> argparse.Namespace:

@@ -10,11 +10,9 @@ SRC_ROOT = PROJECT_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from manual_agent.browser_tool import BrowserTool, BrowserToolConfig
-from manual_agent.evaluator import Evaluator, ExperimentLogger, StepLogger
+from manual_agent.evaluator import Evaluator, ExperimentLogger
 from manual_agent.logger import setup_logger
-from manual_agent.manual_executor import ManualExecutionConfig, ManualExecutor
-from manual_agent.manual_manager import ManualManager
+from manual_agent.tool_runtime import ManualAgentTools, ToolRuntimeConfig
 from manual_agent.zhihu_workflow import DEFAULT_COMMENT_TEXT
 from manual_agent.zhihu_writer import DEFAULT_ARTICLE_BODY, DEFAULT_ARTICLE_TITLE
 
@@ -33,7 +31,6 @@ async def run(args: argparse.Namespace) -> int:
         "zhihu_manual",
         metadata={
             "manual": args.manual,
-            "section": args.section,
             "dry_run": args.dry_run,
             "user_data_dir": str(args.user_data_dir),
             "headless": args.headless,
@@ -45,15 +42,16 @@ async def run(args: argparse.Namespace) -> int:
             mode="manual",
             run_id=args.experiment_run_id,
             task_name="zhihu_full_chain",
-            metadata={"manual": args.manual, "section": args.section, "dry_run": args.dry_run},
+            metadata={"manual": args.manual, "dry_run": args.dry_run},
         )
 
-    browser = BrowserTool(
-        BrowserToolConfig(
-            headless=args.headless,
+    tools = ManualAgentTools(
+        ToolRuntimeConfig(
             user_data_dir=args.user_data_dir,
+            headless=args.headless,
             slow_mo_ms=args.slow_mo_ms,
-            default_timeout_ms=args.timeout_ms,
+            timeout_ms=args.timeout_ms,
+            wait_until=args.wait_until,
         )
     )
 
@@ -62,45 +60,35 @@ async def run(args: argparse.Namespace) -> int:
     failed_step: str | None = None
     success = False
     try:
-        await browser.start()
-        config = ManualExecutionConfig(
-            manual_name=args.manual,
-            section_name=args.section,
-            title=args.title,
-            body=load_body_from_args(args),
-            comment_text=args.comment_text,
+        result = await tools.manual_run(
+            args.manual,
+            args={
+                "title": args.title,
+                "body": load_body_from_args(args),
+                "comment_text": args.comment_text,
+                "target_title": args.target_title or "",
+                "target_url": args.target_url or "",
+                "skip_publish": args.skip_publish,
+                "explicit_publish": args.explicit_publish,
+                "confirm_comment": args.confirm_comment,
+                "confirm_social": args.confirm_social,
+                "timeout_ms": args.timeout_ms,
+                "wait_until": args.wait_until,
+            },
             dry_run=args.dry_run,
-            explicit_publish=args.explicit_publish,
-            confirm_comment=args.confirm_comment,
-            confirm_social=args.confirm_social,
-            target_title=args.target_title,
-            target_url=args.target_url,
-            skip_publish=args.skip_publish,
-            timeout_ms=args.timeout_ms,
-            wait_until=args.wait_until,
-            screenshot_dir=PROJECT_ROOT / "logs" / "screenshots",
-            artifact_dir=PROJECT_ROOT / "logs" / "artifacts",
-            step_log_path=PROJECT_ROOT / "logs" / "zhihu_manual_steps.jsonl",
         )
-        executor = ManualExecutor(
-            browser=browser,
-            manual_manager=ManualManager(PROJECT_ROOT / "manuals"),
-            step_logger=StepLogger(config.step_log_path),
-            config=config,
-        )
-        result = await executor.run_zhihu_full_chain()
-        metadata["manual_result"] = result.to_dict()
-        success = result.success
-        failed_step = result.failed_step
-        error_message = result.error_message
+        metadata["manual_result"] = result
+        success = bool(result.get("success"))
+        failed_step = result.get("failed_step")
+        error_message = result.get("error_message")
     except Exception as exc:
         error_message = str(exc)
         logger.exception("Zhihu manual workflow failed")
     finally:
-        if args.keep_open and browser.page:
+        if args.keep_open and tools.browser.page:
             logger.info("Keeping browser open for %s seconds.", args.keep_open_seconds)
-            await browser.page.wait_for_timeout(args.keep_open_seconds * 1000)
-        await browser.close()
+            await tools.browser.page.wait_for_timeout(args.keep_open_seconds * 1000)
+        await tools.close()
         evaluator.finish_run(
             record,
             success=success,
@@ -124,8 +112,7 @@ async def run(args: argparse.Namespace) -> int:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run Zhihu workflow in manual mode.")
-    parser.add_argument("--manual", default="zhihu")
-    parser.add_argument("--section", default="full_chain")
+    parser.add_argument("--manual", default="zhihu/full_benchmark")
     parser.add_argument("--user-data-dir", default=str(PROJECT_ROOT / ".browser-data" / "zhihu"))
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--timeout-ms", type=int, default=60000)

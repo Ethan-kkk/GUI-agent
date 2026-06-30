@@ -7,8 +7,9 @@
 当前阶段已经包含：
 
 - 通用 Playwright browser tools。
-- manual 读取与执行能力。
-- 知乎 domain tools 与完整 benchmark。
+- manual 读取、校验与执行能力。
+- manual candidate 候选补丁机制。
+- 知乎 benchmark manual，不作为公共 MCP 专用工具暴露。
 - MCP Server 最小入口。
 - Windows/UIA 和视觉兜底 stub。
 - tool call / step / experiment 日志。
@@ -72,20 +73,20 @@ python examples/mcp_client_smoke.py --with-browser
 - `browser_click_selector(selector)`
 - `browser_fill_selector(selector, value)`
 - `browser_press(key)`
+- `browser_wait_for_selector(selector)`
 - `browser_screenshot()`
 - `manual_list()`
 - `manual_get(name)`
+- `manual_validate(name)`
 - `manual_run(name, args, dry_run=True)`
-- `zhihu_search(keyword)`
-- `zhihu_open_article(title_or_index=1)`
-- `zhihu_like_current_article(dry_run=True, confirm=False)`
-- `zhihu_favorite_current_article(dry_run=True, confirm=False)`
-- `zhihu_upvote_current_article(dry_run=True, confirm=False)`
-- `zhihu_comment_current_article(text, dry_run=True, confirm=False)`
-- `zhihu_open_editor()`
-- `zhihu_fill_article(title, body, image_path=None)`
-- `zhihu_publish_current_article(dry_run=True, explicit_publish=False)`
-- `zhihu_run_full_benchmark(...)`
+- `manual_candidate_list/get/apply/reject(...)`
+- `log_recent_tool_calls()`
+- `log_failure_screenshots()`
+- `manual_stats()`
+- `desktop_open_app()` / `desktop_observe()`
+- `vision_screenshot()` / `vision_analyze_screen()`
+
+默认 MCP 工具列表不暴露 `zhihu_*`、`wps_*`、`wechat_*` 这类站点/应用专用工具。领域知识应放进 `manuals/`，由 `manual_run()` 执行。
 
 `browser_observe()` 返回压缩页面状态，包括 URL、标题、body 摘要、可交互元素摘要和弹窗文本，不返回完整 HTML。
 
@@ -95,16 +96,16 @@ python examples/mcp_client_smoke.py --with-browser
 
 字段包括 `run_id`、`tool_name`、`arguments`、`start_time`、`end_time`、`duration`、`success`、`skipped`、`error_message`、`screenshot_on_failure`、`llm_enabled`、`llm_calls`、`token_usage`。
 
-## 可组合知乎工具示例
+## Manual 驱动示例
 
 任务 A：“在知乎搜索 AI Agent，打开第一篇文章并收藏。”
 
 工具组合：
 
 ```text
-zhihu_search("AI Agent")
-zhihu_open_article(1)
-zhihu_favorite_current_article(dry_run=True)
+manual_run("zhihu/search", {"keyword": "AI Agent"}, dry_run=True)
+browser_observe()
+manual_run("zhihu/article_actions", {"confirm_social": false}, dry_run=True)
 ```
 
 本地示例：
@@ -118,12 +119,9 @@ python examples/zhihu_search_and_like_via_mcp.py --keyword "AI Agent"
 工具组合：
 
 ```text
-zhihu_open_editor()
-zhihu_fill_article(title, body, image_path)
-zhihu_publish_current_article(dry_run=True)
-zhihu_search(title)
-zhihu_open_article(title)
-zhihu_comment_current_article(comment)
+manual_run("zhihu/publish_article", {"title": title, "body": body}, dry_run=True)
+manual_run("zhihu/search", {"keyword": title}, dry_run=True)
+manual_run("zhihu/article_actions", {"comment_text": comment}, dry_run=True)
 ```
 
 本地 benchmark 示例：
@@ -192,7 +190,7 @@ python experiments/run_zhihu_publish_mvp.py --no-dry-run --explicit-publish
 - `logs/zhihu_article_steps.jsonl`：每一步的耗时、成功状态、失败原因和命中的 selector。
 - `logs/screenshots/`：步骤失败时的页面截图。
 - `logs/artifacts/`：本地生成的 SVG/PNG 配图。
-- `manuals/zhihu.yaml`：运行成功后写回实际命中的发文流程选择器。
+- `manuals/zhihu.yaml`：知乎 manual 索引。实际可执行流程位于 `manuals/zhihu/*.yaml`。
 
 ## 运行知乎完整闭环
 
@@ -232,7 +230,7 @@ python experiments/run_zhihu_manual.py --no-dry-run --explicit-publish --confirm
 
 ## Baseline / Manual / MCP Tool 对比实验
 
-对比实验默认跑 `baseline`、`manual`、`mcp_tool` 三种模式，且默认 dry-run：
+对比实验默认跑 `baseline`、`manual`、`mcp_tool` 三种模式，且默认 dry-run。这里的 `mcp_tool` 模式已经改为通过 `manual_run("zhihu/full_benchmark")` 执行，不再调用 `zhihu_*` 专用 MCP 工具：
 
 ```powershell
 python experiments/run_zhihu_compare.py --runs 5
@@ -266,17 +264,24 @@ logs/                     # 运行日志
 manual 使用 YAML/JSON 保存，基本 schema 如下：
 
 ```yaml
-task_name: zhihu_open_write_article
-description: 打开知乎并进入写文章页面
+task_name: zhihu_search
+description: 打开知乎搜索页并抽取结果
+args_schema:
+  keyword:
+    type: string
+    required: true
+selectors:
+  search_result_link:
+    primary: a[href*="zhihu.com"]
+    fallback:
+      - .SearchResult-Card a
 steps:
-  - name: open_zhihu_home
-    action: open_page
-    params:
-      url: https://www.zhihu.com/
-fallback:
-  planner: true
-  vision: true
-  windows: false
+  - name: open_search_page
+    tool: browser_open_url
+    args:
+      url_template: https://www.zhihu.com/search?type=content&q={keyword_url}
+    success_conditions:
+      - url_contains: zhihu.com/search
 ```
 
 当前已经提供知乎 baseline manual、完整链路 manual，以及 `manuals/zhihu/search.yaml`、`manuals/zhihu/article_actions.yaml`、`manuals/zhihu/publish_article.yaml` 等子任务 manual。WPS 和微信仍保留占位 manual，后续接入 Windows-MCP/UIA 与视觉兜底后再扩展。
@@ -284,10 +289,12 @@ fallback:
 ## 模块说明
 
 - `browser_tool.py`：Playwright 封装，提供打开页面、点击、输入、取文本、查找元素、等待元素等基础动作。
-- `tool_runtime.py`：MCP-style 工具实现层，browser/manual/zhihu tools 和 examples 共用这里的函数。
-- `mcp_server.py`：FastMCP Server 入口，把工具层暴露给外部 Agent。
-- `llm_planner.py`：自然语言到 tool plan 的 planner stub，不直接控制网页或鼠标。
+- `tool_runtime.py`：MCP-style 通用工具实现层，只包含 browser/manual/log/candidate/desktop/vision 原语。
+- `mcp_server.py`：FastMCP Server 入口，把通用工具层暴露给外部 Agent。
+- `llm_planner.py`：自然语言到 tool plan 的 planner stub，输出 `manual_run` 或通用 browser 工具计划。
 - `manual_manager.py`：读取、写入、列出 YAML/JSON 操作手册，并按任务名获取步骤。
+- `manual_executor.py`：通用 YAML manual runner，按 step 的 `tool` 字段调度通用原语。
+- `manual_candidate.py`：记录、读取、确认应用或拒绝 manual 候选补丁。
 - `executor.py`：统一执行接口，优先 manual，其次 planner stub，最后 fallback stub。
 - `windows_tool.py`：Windows-MCP/UIA 预留接口。
 - `vision_tool.py`：UI-TARS Desktop 或多模态视觉兜底预留接口。

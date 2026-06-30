@@ -46,21 +46,34 @@ class LLMPlanner:
         normalized = task.lower()
         if "知乎" in task and ("搜索" in task or "search" in normalized):
             keyword = self._extract_keyword(task) or "AI Agent"
-            steps = [ToolPlanStep("zhihu_search", {"keyword": keyword})]
+            steps = [
+                ToolPlanStep(
+                    "manual_run",
+                    {"name": "zhihu/search", "args": {"keyword": keyword}, "dry_run": True},
+                )
+            ]
             if "打开" in task or "open" in normalized:
-                steps.append(ToolPlanStep("zhihu_open_article", {"title_or_index": 1}))
+                steps.append(ToolPlanStep("browser_observe", {"max_text_chars": 800, "max_elements": 30}))
             if "收藏" in task or "favorite" in normalized:
                 steps.append(
                     ToolPlanStep(
-                        "zhihu_favorite_current_article",
-                        {"dry_run": True, "confirm": False},
+                        "manual_run",
+                        {
+                            "name": "zhihu/article_actions",
+                            "args": {"confirm_social": False},
+                            "dry_run": True,
+                        },
                     )
                 )
             if "喜欢" in task or "点赞" in task or "like" in normalized:
                 steps.append(
                     ToolPlanStep(
-                        "zhihu_like_current_article",
-                        {"dry_run": True, "confirm": False},
+                        "manual_run",
+                        {
+                            "name": "zhihu/article_actions",
+                            "args": {"confirm_social": False},
+                            "dry_run": True,
+                        },
                     )
                 )
             return ToolPlan(
@@ -75,9 +88,14 @@ class LLMPlanner:
                 task=task,
                 llm_enabled=self.llm_enabled,
                 steps=[
-                    ToolPlanStep("zhihu_open_editor"),
-                    ToolPlanStep("zhihu_fill_article", {"title": "AI Agent 如何改变桌面自动化"}),
-                    ToolPlanStep("zhihu_publish_current_article", {"dry_run": True}),
+                    ToolPlanStep(
+                        "manual_run",
+                        {
+                            "name": "zhihu/publish_article",
+                            "args": {"title": "AI Agent 如何改变桌面自动化"},
+                            "dry_run": True,
+                        },
+                    ),
                 ],
                 notes="Publishing plans default to dry_run until explicit confirmation is provided.",
             )
@@ -95,5 +113,7 @@ class LLMPlanner:
             if marker in task:
                 suffix = task.split(marker, 1)[1].strip(" ：:，,。.")
                 if suffix:
-                    return suffix.split("，", 1)[0].split(",", 1)[0].strip()
+                    for separator in ("并且", "然后", "并", "，", ",", "。", "."):
+                        suffix = suffix.split(separator, 1)[0]
+                    return suffix.strip()
         return None

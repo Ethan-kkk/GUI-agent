@@ -22,22 +22,24 @@ async def run(args: argparse.Namespace) -> int:
         )
     )
     try:
-        search = await tools.zhihu_search(args.keyword)
-        open_result = await tools.zhihu_open_article(args.article)
-        favorite = await tools.zhihu_favorite_current_article(
-            dry_run=args.dry_run,
-            confirm=args.confirm_social,
+        search = await tools.manual_run(
+            "zhihu/search",
+            args={"keyword": args.keyword},
+            dry_run=True,
         )
-        like = await tools.zhihu_like_current_article(
-            dry_run=args.dry_run,
-            confirm=args.confirm_social,
-        )
+        actions = None
+        if args.target_url:
+            await tools.browser_open_url(args.target_url)
+            actions = await tools.manual_run(
+                "zhihu/article_actions",
+                args={"confirm_social": args.confirm_social},
+                dry_run=args.dry_run,
+            )
         print(
             {
-                "search_result_count": len(search.get("results", [])),
-                "opened": open_result,
-                "favorite": favorite,
-                "like": like,
+                "search": search,
+                "article_actions": actions,
+                "note": "No zhihu_* MCP tool is used; the domain behavior comes from YAML manuals.",
             }
         )
         return 0
@@ -47,10 +49,10 @@ async def run(args: argparse.Namespace) -> int:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Compose MCP-style tools: zhihu_search -> zhihu_open_article -> favorite/like."
+        description="Run Zhihu search/action examples through manual_run and generic browser tools."
     )
     parser.add_argument("--keyword", default="AI Agent")
-    parser.add_argument("--article", default=1)
+    parser.add_argument("--target-url", help="Optional existing article URL for dry-run action detection.")
     parser.add_argument("--dry-run", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--confirm-social", action="store_true")
     parser.add_argument("--user-data-dir", default=str(PROJECT_ROOT / ".browser-data" / "zhihu"))

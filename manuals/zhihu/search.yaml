@@ -1,20 +1,38 @@
 task_name: zhihu_search
-description: 知乎搜索子任务 manual，供 zhihu_search 工具复用和后续沉淀 selector。
+description: 知乎搜索子任务 manual。通过通用 browser 原语打开搜索页并抽取结果。
+args_schema:
+  keyword:
+    type: string
+    required: true
+defaults:
+  keyword: AI Agent
+selectors:
+  search_result_link:
+    primary: a[href*="zhihu.com"]
+    fallback:
+    - .SearchResult-Card a
+    - a[href*="/question/"]
+    - a[href*="zhuanlan.zhihu.com/p/"]
 steps:
 - name: open_search_page
   tool: browser_open_url
   args:
-    url_template: https://www.zhihu.com/search?type=content&q={keyword}
-  success_condition:
-    url_contains: zhihu.com/search
+    url_template: https://www.zhihu.com/search?type=content&q={keyword_url}
+  success_conditions:
+  - url_contains: zhihu.com/search
   failure_handlers:
   - screenshot
-- name: collect_results
+- name: observe_search_page
   tool: browser_observe
+  max_text_chars: 1600
+  max_elements: 60
+  output_key: observe
   selector_candidates:
   - a[href*="zhihu.com"]
   - .SearchResult-Card a
-  success_condition:
-    min_results: 1
+  results_key: results
+  max_results: 20
+  success_conditions:
+  - min_results: 1
   failure_handlers:
   - screenshot

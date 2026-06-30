@@ -60,16 +60,19 @@ async def run(args: argparse.Namespace) -> int:
     failed_step: str | None = None
     success = False
     try:
-        result = await tools.zhihu_run_full_benchmark(
-            title=args.title,
-            body=load_body_from_args(args),
-            comment_text=args.comment_text,
+        result = await tools.manual_run(
+            "zhihu/full_benchmark",
+            args={
+                "title": args.title,
+                "body": load_body_from_args(args),
+                "comment_text": args.comment_text,
+                "target_url": args.target_url or "",
+                "skip_publish": args.skip_publish,
+                "explicit_publish": args.explicit_publish,
+                "confirm_comment": args.confirm_comment,
+                "confirm_social": args.confirm_social,
+            },
             dry_run=args.dry_run,
-            explicit_publish=args.explicit_publish,
-            confirm_comment=args.confirm_comment,
-            confirm_social=args.confirm_social,
-            target_url=args.target_url,
-            skip_publish=args.skip_publish,
         )
         metadata["mcp_tool_result"] = result
         success = bool(result.get("success"))
@@ -106,7 +109,7 @@ async def run(args: argparse.Namespace) -> int:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run Zhihu benchmark via MCP-style tools.")
+    parser = argparse.ArgumentParser(description="Run Zhihu benchmark via manual_run MCP-style tools.")
     parser.add_argument("--user-data-dir", default=str(PROJECT_ROOT / ".browser-data" / "zhihu"))
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--timeout-ms", type=int, default=60000)

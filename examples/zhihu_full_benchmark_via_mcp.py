@@ -24,72 +24,29 @@ async def run(args: argparse.Namespace) -> int:
         )
     )
     try:
-        if args.skip_publish:
-            result = await tools.zhihu_run_full_benchmark(
-                title=args.title,
-                body=args.body,
-                comment_text=args.comment_text,
-                dry_run=args.dry_run,
-                confirm_comment=args.confirm_comment,
-                confirm_social=args.confirm_social,
-                target_url=args.target_url,
-                skip_publish=True,
-            )
-        else:
-            await tools.zhihu_open_editor()
-            await tools.zhihu_fill_article(title=args.title, body=args.body)
-            publish = await tools.zhihu_publish_current_article(
-                dry_run=args.dry_run,
-                explicit_publish=args.explicit_publish,
-            )
-            if args.dry_run and not publish.get("url"):
-                result = {
-                    "success": True,
-                    "dry_run": True,
-                    "publish": publish,
-                    "skipped_downstream": True,
-                    "reason": "No real article URL is available in dry-run mode.",
-                }
-            else:
-                if publish.get("url"):
-                    await tools.browser_open_url(publish["url"])
-                else:
-                    await tools.zhihu_search(args.title)
-                    await tools.zhihu_open_article(args.title)
-                comment = await tools.zhihu_comment_current_article(
-                    text=args.comment_text,
-                    dry_run=args.dry_run,
-                    confirm=args.confirm_comment,
-                )
-                like = await tools.zhihu_like_current_article(
-                    dry_run=args.dry_run,
-                    confirm=args.confirm_social,
-                )
-                favorite = await tools.zhihu_favorite_current_article(
-                    dry_run=args.dry_run,
-                    confirm=args.confirm_social,
-                )
-                upvote = await tools.zhihu_upvote_current_article(
-                    dry_run=args.dry_run,
-                    confirm=args.confirm_social,
-                )
-                result = {
-                    "success": True,
-                    "publish": publish,
-                    "comment": comment,
-                    "like": like,
-                    "favorite": favorite,
-                    "upvote": upvote,
-                }
+        result = await tools.manual_run(
+            "zhihu/full_benchmark",
+            args={
+                "title": args.title,
+                "body": args.body,
+                "comment_text": args.comment_text,
+                "target_url": args.target_url or "",
+                "skip_publish": args.skip_publish,
+                "explicit_publish": args.explicit_publish,
+                "confirm_comment": args.confirm_comment,
+                "confirm_social": args.confirm_social,
+            },
+            dry_run=args.dry_run,
+        )
         print(result)
-        return 0
+        return 0 if result.get("success") else 1
     finally:
         await tools.close()
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Compose MCP-style Zhihu tools into the full benchmark."
+        description="Run the Zhihu benchmark through manual_run instead of zhihu_* MCP tools."
     )
     parser.add_argument("--title", default=DEFAULT_ARTICLE_TITLE)
     parser.add_argument("--body", default=DEFAULT_ARTICLE_BODY)
