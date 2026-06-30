@@ -131,6 +131,68 @@ class BrowserTool:
         )
         return True
 
+    async def get_element_state(
+        self,
+        selector: str,
+        attributes: list[str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        page = self._ensure_page()
+        locator = page.locator(selector).first
+        await locator.wait_for(
+            state="attached",
+            timeout=timeout_ms or self.config.default_timeout_ms,
+        )
+        visible = await locator.is_visible()
+        enabled = await locator.is_enabled()
+        state = await locator.evaluate(
+            """
+            (element, requestedAttributes) => {
+              const clean = (value) => (value || "").replace(/\\s+/g, " ").trim();
+              const tag = element.tagName.toLowerCase();
+              const attrs = {};
+              for (const attr of element.attributes) {
+                if (
+                  requestedAttributes.length === 0 ||
+                  requestedAttributes.includes(attr.name) ||
+                  attr.name.startsWith("aria-")
+                ) {
+                  attrs[attr.name] = attr.value;
+                }
+              }
+              const aria = {};
+              for (const attr of element.attributes) {
+                if (attr.name.startsWith("aria-")) {
+                  aria[attr.name] = attr.value;
+                }
+              }
+              const value = "value" in element ? element.value : null;
+              const checked = "checked" in element ? Boolean(element.checked) : null;
+              const selected = "selected" in element ? Boolean(element.selected) : null;
+              return {
+                tag,
+                role: element.getAttribute("role"),
+                text: clean(element.innerText || element.textContent || ""),
+                value,
+                checked,
+                selected,
+                attributes: attrs,
+                classes: Array.from(element.classList || []),
+                aria,
+              };
+            }
+            """,
+            attributes or [],
+        )
+        state.update(
+            {
+                "visible": visible,
+                "enabled": enabled,
+                "selector_used": selector,
+            }
+        )
+        return state
+
     async def screenshot(self, path: str | Path, full_page: bool = True) -> Path:
         page = self._ensure_page()
         target_path = Path(path)

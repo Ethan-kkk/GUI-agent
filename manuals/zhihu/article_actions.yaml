@@ -10,6 +10,31 @@ args_schema:
   confirm_social:
     type: boolean
     required: false
+  ensure_like:
+    type: boolean
+    required: false
+  ensure_favorite:
+    type: boolean
+    required: false
+  ensure_upvote:
+    type: boolean
+    required: false
+  like_desired_state:
+    type: string
+    required: false
+  favorite_desired_state:
+    type: string
+    required: false
+  upvote_desired_state:
+    type: string
+    required: false
+defaults:
+  ensure_like: false
+  ensure_favorite: false
+  ensure_upvote: false
+  like_desired_state: like_active
+  favorite_desired_state: favorite_active
+  upvote_desired_state: upvote_active
 safety:
   comment_requires: confirm_comment
   social_requires: confirm_social
@@ -49,6 +74,82 @@ selectors:
     fallback:
     - button:has-text("赞同")
     - '[role="button"]:has-text("赞同")'
+states:
+  like_active:
+    selector_key: like_button
+    any:
+    - attribute_equals:
+        name: aria-pressed
+        value: "true"
+    - attribute_contains:
+        name: aria-label
+        value: 已喜欢
+    - text_contains: 已喜欢
+    - class_contains: is-active
+  like_inactive:
+    selector_key: like_button
+    any:
+    - attribute_equals:
+        name: aria-pressed
+        value: "false"
+    - all:
+      - attribute_contains:
+          name: aria-label
+          value: 喜欢
+      - text_not_contains: 已喜欢
+    - all:
+      - text_contains: 喜欢
+      - text_not_contains: 已喜欢
+  favorite_active:
+    selector_key: favorite_button
+    any:
+    - attribute_equals:
+        name: aria-pressed
+        value: "true"
+    - attribute_contains:
+        name: aria-label
+        value: 已收藏
+    - text_contains: 已收藏
+    - class_contains: is-active
+  favorite_inactive:
+    selector_key: favorite_button
+    any:
+    - attribute_equals:
+        name: aria-pressed
+        value: "false"
+    - all:
+      - attribute_contains:
+          name: aria-label
+          value: 收藏
+      - text_not_contains: 已收藏
+    - all:
+      - text_contains: 收藏
+      - text_not_contains: 已收藏
+  upvote_active:
+    selector_key: upvote_button
+    any:
+    - attribute_equals:
+        name: aria-pressed
+        value: "true"
+    - attribute_contains:
+        name: aria-label
+        value: 已赞同
+    - text_contains: 已赞同
+    - class_contains: is-active
+  upvote_inactive:
+    selector_key: upvote_button
+    any:
+    - attribute_equals:
+        name: aria-pressed
+        value: "false"
+    - all:
+      - attribute_contains:
+          name: aria-label
+          value: 赞同
+      - text_not_contains: 已赞同
+    - all:
+      - text_contains: 赞同
+      - text_not_contains: 已赞同
 steps:
 - name: detect_comment_entry
   tool: browser_wait_for_selector
@@ -82,6 +183,7 @@ steps:
   safety:
     skip_when_dry_run: true
     confirm_arg: confirm_comment
+    validate_selector_on_skip: false
   failure_handlers:
   - screenshot
 - name: detect_like_button
@@ -92,11 +194,17 @@ steps:
   failure_handlers:
   - screenshot
 - name: like_article
-  tool: browser_click_selector
+  tool: browser_ensure_element_state
+  skip_if_arg_false: ensure_like
   selector_key: like_button
+  desired_state: "{like_desired_state}"
+  corrective_action: click
+  post_action_wait_ms: 1000
   safety:
     skip_when_dry_run: true
     confirm_arg: confirm_social
+  success_conditions:
+  - state_is: "{like_desired_state}"
   failure_handlers:
   - screenshot
 - name: detect_favorite_button
@@ -107,11 +215,17 @@ steps:
   failure_handlers:
   - screenshot
 - name: favorite_article
-  tool: browser_click_selector
+  tool: browser_ensure_element_state
+  skip_if_arg_false: ensure_favorite
   selector_key: favorite_button
+  desired_state: "{favorite_desired_state}"
+  corrective_action: click
+  post_action_wait_ms: 1000
   safety:
     skip_when_dry_run: true
     confirm_arg: confirm_social
+  success_conditions:
+  - state_is: "{favorite_desired_state}"
   failure_handlers:
   - screenshot
 - name: detect_upvote_button
@@ -122,10 +236,16 @@ steps:
   failure_handlers:
   - screenshot
 - name: upvote_article
-  tool: browser_click_selector
+  tool: browser_ensure_element_state
+  skip_if_arg_false: ensure_upvote
   selector_key: upvote_button
+  desired_state: "{upvote_desired_state}"
+  corrective_action: click
+  post_action_wait_ms: 1000
   safety:
     skip_when_dry_run: true
     confirm_arg: confirm_social
+  success_conditions:
+  - state_is: "{upvote_desired_state}"
   failure_handlers:
   - screenshot

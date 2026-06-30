@@ -44,6 +44,7 @@ async def run(args: argparse.Namespace) -> int:
                 "browser_open_url",
                 "browser_observe",
                 "browser_detect_blockers",
+                "browser_get_element_state",
                 "browser_wait_for_selector",
                 "manual_list",
                 "manual_get",

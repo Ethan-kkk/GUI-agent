@@ -22,6 +22,8 @@ SUPPORTED_MANUAL_TOOLS = {
     "browser_fill_selector",
     "browser_press",
     "browser_wait_for_selector",
+    "browser_get_element_state",
+    "browser_ensure_element_state",
     "browser_screenshot",
     "browser_upload_file",
     "manual_run",
@@ -124,6 +126,21 @@ class ManualRunner:
                 steps.append({"step_name": step_name, **result})
                 if result.get("skipped"):
                     skipped_steps.append(step_name)
+                if result.get("success") is False:
+                    return ManualRunResult(
+                        success=False,
+                        manual_name=manual_name,
+                        task_name=task_name,
+                        status="failed",
+                        dry_run=dry_run,
+                        outputs=outputs,
+                        steps=steps,
+                        failed_step=step_name,
+                        error_message=result.get("error_message") or result.get("failed_condition"),
+                        screenshot_path=result.get("screenshot_path"),
+                        skipped_steps=skipped_steps,
+                        selectors_used=selectors_used,
+                    )
                 if result.get("needs_human"):
                     human_checkpoint = result.get("human_checkpoint") or {}
                     resume = {
@@ -211,6 +228,23 @@ class ManualRunner:
                 outputs=outputs,
                 selectors_used=selectors_used,
             )
+            if result.get("success") is False:
+                self.step_logger.finish_step(
+                    record,
+                    success=False,
+                    error_message=result.get("error_message") or result.get("failed_condition"),
+                    selector_used=result.get("selector_used"),
+                    metadata={key: value for key, value in result.items() if key != "selector_used"},
+                )
+                return {"tool": tool_name, **result}
+            if result.get("skipped"):
+                self.step_logger.finish_step(
+                    record,
+                    success=True,
+                    selector_used=result.get("selector_used"),
+                    metadata={key: value for key, value in result.items() if key != "selector_used"},
+                )
+                return {"tool": tool_name, "success": True, **result}
             await self._check_success_conditions(manual, step, context, outputs, result)
             candidate = self._maybe_create_fallback_candidate(
                 manual_name=manual_name,
@@ -257,11 +291,13 @@ class ManualRunner:
         condition_skip = self._maybe_condition_skip(step, context)
         if condition_skip is not None:
             return condition_skip
-        safety_skip = await self._maybe_safety_skip(manual, step, context, selectors_used)
-        if safety_skip is not None:
-            return safety_skip
 
         tool_name = step["tool"]
+        if tool_name != "browser_ensure_element_state":
+            safety_skip = await self._maybe_safety_skip(manual, step, context, selectors_used)
+            if safety_skip is not None:
+                return safety_skip
+
         if tool_name == "browser_open_url":
             url = self._step_arg(step, context, "url", "url_template")
             if not url:
@@ -338,6 +374,20 @@ class ManualRunner:
             selector, _, fallback_index = await self._resolve_locator(manual, step, context)
             self._remember_selector(step, selector, selectors_used)
             return {"selector_used": selector, "fallback_index": fallback_index}
+
+        if tool_name == "browser_get_element_state":
+            selector, state, fallback_index = await self._read_step_element_state(
+                manual,
+                step,
+                context,
+            )
+            output_key = step.get("output_key") or f"{step.get('name', 'element')}_state"
+            outputs[str(output_key)] = state
+            self._remember_selector(step, selector, selectors_used)
+            return {"selector_used": selector, "fallback_index": fallback_index, "state": state}
+
+        if tool_name == "browser_ensure_element_state":
+            return await self._ensure_element_state(manual, step, context, outputs, selectors_used)
 
         if tool_name == "browser_screenshot":
             path = self._step_arg(step, context, "path", "path_template")
@@ -462,6 +512,133 @@ class ManualRunner:
             "file_path": str(file_path),
         }
 
+    async def _ensure_element_state(
+        self,
+        manual: dict[str, Any],
+        step: dict[str, Any],
+        context: dict[str, Any],
+        outputs: dict[str, Any],
+        selectors_used: dict[str, str],
+    ) -> dict[str, Any]:
+        desired_state = self._render_value(step.get("desired_state") or step.get("state"), context)
+        if not desired_state:
+            raise ValueError(f"browser_ensure_element_state step missing desired_state: {step.get('name')}")
+
+        selector, before_state, fallback_index = await self._read_step_element_state(
+            manual,
+            step,
+            context,
+            state_name=str(desired_state),
+        )
+        self._remember_selector(step, selector, selectors_used)
+
+        before_match = self._state_matches(manual, str(desired_state), before_state)
+        if before_match["matched"]:
+            return {
+                "skipped": True,
+                "reason": "already_satisfied",
+                "selector_used": selector,
+                "fallback_index": fallback_index,
+                "desired_state": desired_state,
+                "before_state": before_state,
+                "after_state": before_state,
+                "action_taken": False,
+                "state_match": before_match,
+            }
+
+        safety = step.get("safety") or {}
+        confirm_arg = safety.get("confirm_arg")
+        blocked_reason: str | None = None
+        if context.get("dry_run", True):
+            blocked_reason = "dry_run"
+        elif confirm_arg and not context.get(str(confirm_arg), False):
+            blocked_reason = f"missing_confirm:{confirm_arg}"
+        if blocked_reason:
+            return {
+                "skipped": True,
+                "reason": blocked_reason,
+                "would_act": True,
+                "selector_used": selector,
+                "fallback_index": fallback_index,
+                "desired_state": desired_state,
+                "before_state": before_state,
+                "after_state": before_state,
+                "action_taken": False,
+                "state_match": before_match,
+            }
+
+        corrective_action = step.get("corrective_action") or "click"
+        if corrective_action != "click":
+            raise ValueError(f"Unsupported corrective_action for ensure state: {corrective_action}")
+
+        _, locator, _ = await self._resolve_locator(manual, step, context)
+        await locator.click(timeout=self._interaction_timeout_ms(step))
+        if step.get("post_action_wait_ms"):
+            await self.browser.page.wait_for_timeout(int(step["post_action_wait_ms"]))
+
+        _, after_state, _ = await self._read_step_element_state(
+            manual,
+            step,
+            context,
+            state_name=str(desired_state),
+        )
+        after_match = self._state_matches(manual, str(desired_state), after_state)
+        outputs[step.get("output_key") or f"{step.get('name', 'ensure')}_state"] = after_state
+        if after_match["matched"]:
+            return {
+                "selector_used": selector,
+                "fallback_index": fallback_index,
+                "desired_state": desired_state,
+                "before_state": before_state,
+                "after_state": after_state,
+                "action_taken": True,
+                "state_match": after_match,
+            }
+
+        screenshot_path = await self._capture_failure_screenshot(
+            step.get("name") or "ensure_element_state",
+            step,
+        )
+        failed_condition = after_match.get("failed_condition") or f"state_is:{desired_state}"
+        return {
+            "success": False,
+            "selector_used": selector,
+            "fallback_index": fallback_index,
+            "desired_state": desired_state,
+            "before_state": before_state,
+            "after_state": after_state,
+            "action_taken": True,
+            "failed_condition": failed_condition,
+            "error_message": f"Element state did not reach desired state: {desired_state}",
+            "screenshot_path": str(screenshot_path) if screenshot_path else None,
+            "state_match": after_match,
+        }
+
+    async def _read_step_element_state(
+        self,
+        manual: dict[str, Any],
+        step: dict[str, Any],
+        context: dict[str, Any],
+        state_name: str | None = None,
+    ) -> tuple[str, dict[str, Any], int]:
+        state_definition = self._state_definition(manual, state_name) if state_name else {}
+        step_with_state_selector = dict(step)
+        if not step_with_state_selector.get("selector_key") and state_definition.get("selector_key"):
+            step_with_state_selector["selector_key"] = state_definition["selector_key"]
+        selector, _, fallback_index = await self._resolve_locator(
+            manual,
+            step_with_state_selector,
+            context,
+            state="attached",
+        )
+        attributes = step.get("attributes") or state_definition.get("attributes") or []
+        state = await self.browser.get_element_state(
+            selector,
+            attributes=[str(item) for item in attributes],
+            timeout_ms=self._interaction_timeout_ms(step),
+        )
+        return selector, state, fallback_index
+
     async def _resolve_locator(
         self,
         manual: dict[str, Any],
@@ -570,6 +747,162 @@ class ManualRunner:
             await self.browser.page.keyboard.press("Control+A")
             await self.browser.page.keyboard.insert_text(text)
 
+    def _state_matches(
+        self,
+        manual: dict[str, Any],
+        state_name: str,
+        element_state: dict[str, Any],
+    ) -> dict[str, Any]:
+        state_definition = self._state_definition(manual, state_name)
+        if not state_definition:
+            return {
+                "matched": False,
+                "state_name": state_name,
+                "failed_condition": f"unknown_state:{state_name}",
+            }
+        return self._conditions_match(
+            state_definition,
+            element_state,
+            state_name=state_name,
+        )
+
+    def _state_definition(self, manual: dict[str, Any], state_name: str | None) -> dict[str, Any]:
+        if not state_name:
+            return {}
+        state_definition = (manual.get("states") or {}).get(state_name)
+        return state_definition if isinstance(state_definition, dict) else {}
+
+    def _conditions_match(
+        self,
+        definition: dict[str, Any],
+        element_state: dict[str, Any],
+        state_name: str | None = None,
+    ) -> dict[str, Any]:
+        any_conditions = definition.get("any")
+        all_conditions = definition.get("all")
+        if any_conditions:
+            failures: list[str] = []
+            for condition in any_conditions:
+                result = self._condition_matches(condition, element_state)
+                if result["matched"]:
+                    return {
+                        "matched": True,
+                        "state_name": state_name,
+                        "matched_condition": condition,
+                    }
+                failures.append(result["failed_condition"])
+            return {
+                "matched": False,
+                "state_name": state_name,
+                "failed_condition": "; ".join(failures),
+            }
+        if all_conditions:
+            for condition in all_conditions:
+                result = self._condition_matches(condition, element_state)
+                if not result["matched"]:
+                    return {
+                        "matched": False,
+                        "state_name": state_name,
+                        "failed_condition": result["failed_condition"],
+                    }
+            return {"matched": True, "state_name": state_name}
+
+        simple_conditions = [
+            {key: value}
+            for key, value in definition.items()
+            if key
+            not in {
+                "selector_key",
+                "description",
+                "attributes",
+            }
+        ]
+        for condition in simple_conditions:
+            result = self._condition_matches(condition, element_state)
+            if not result["matched"]:
+                return {
+                    "matched": False,
+                    "state_name": state_name,
+                    "failed_condition": result["failed_condition"],
+                }
+        return {"matched": True, "state_name": state_name}
+
+    def _condition_matches(self, condition: Any, element_state: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(condition, dict):
+            return {"matched": False, "failed_condition": f"invalid_condition:{condition}"}
+        if "any" in condition:
+            failures: list[str] = []
+            for item in condition["any"] or []:
+                result = self._condition_matches(item, element_state)
+                if result["matched"]:
+                    return {"matched": True, "matched_condition": item}
+                failures.append(result["failed_condition"])
+            return {"matched": False, "failed_condition": "; ".join(failures)}
+        if "all" in condition:
+            for item in condition["all"] or []:
+                result = self._condition_matches(item, element_state)
+                if not result["matched"]:
+                    return result
+            return {"matched": True}
+        if "attribute_equals" in condition:
+            expected = condition["attribute_equals"]
+            name = str(expected.get("name"))
+            value = str(expected.get("value"))
+            actual = str((element_state.get("attributes") or {}).get(name, ""))
+            return {
+                "matched": actual == value,
+                "failed_condition": f"attribute_equals:{name}:{value}:actual={actual}",
+            }
+        if "attribute_contains" in condition:
+            expected = condition["attribute_contains"]
+            name = str(expected.get("name"))
+            value = str(expected.get("value"))
+            actual = str((element_state.get("attributes") or {}).get(name, ""))
+            return {
+                "matched": value in actual,
+                "failed_condition": f"attribute_contains:{name}:{value}:actual={actual}",
+            }
+        if "text_contains" in condition:
+            value = str(condition["text_contains"])
+            actual = str(element_state.get("text") or "")
+            return {
+                "matched": value in actual,
+                "failed_condition": f"text_contains:{value}:actual={actual}",
+            }
+        if "text_not_contains" in condition:
+            value = str(condition["text_not_contains"])
+            actual = str(element_state.get("text") or "")
+            return {
+                "matched": value not in actual,
+                "failed_condition": f"text_not_contains:{value}:actual={actual}",
+            }
+        if "class_contains" in condition:
+            value = str(condition["class_contains"])
+            classes = [str(item) for item in element_state.get("classes") or []]
+            return {
+                "matched": value in classes,
+                "failed_condition": f"class_contains:{value}:actual={' '.join(classes)}",
+            }
+        if "class_not_contains" in condition:
+            value = str(condition["class_not_contains"])
+            classes = [str(item) for item in element_state.get("classes") or []]
+            return {
+                "matched": value not in classes,
+                "failed_condition": f"class_not_contains:{value}:actual={' '.join(classes)}",
+            }
+        for boolean_key in ("visible", "enabled", "checked", "selected"):
+            if boolean_key in condition:
+                expected_bool = bool(condition[boolean_key])
+                actual = element_state.get(boolean_key)
+                return {
+                    "matched": actual == expected_bool,
+                    "failed_condition": f"{boolean_key}:{expected_bool}:actual={actual}",
+                }
+        return {
+            "matched": False,
+            "failed_condition": f"unsupported_condition:{condition}",
+        }
+
     async def _check_success_conditions(
         self,
         manual: dict[str, Any],
@@ -586,6 +919,45 @@ class ManualRunner:
         for condition in conditions:
             if not isinstance(condition, dict):
                 continue
+            if "state_is" in condition:
+                state_name = str(self._render_value(condition["state_is"], context))
+                _, element_state, _ = await self._read_step_element_state(
+                    manual,
+                    {**step, **({"selector_key": condition["selector_key"]} if condition.get("selector_key") else {})},
+                    context,
+                    state_name=state_name,
+                )
+                match = self._state_matches(manual, state_name, element_state)
+                if not match["matched"]:
+                    raise RuntimeError(
+                        f"Expected state {state_name}, failed: {match.get('failed_condition')}"
+                    )
+            if "state_is_not" in condition:
+                state_name = str(self._render_value(condition["state_is_not"], context))
+                _, element_state, _ = await self._read_step_element_state(
+                    manual,
+                    {**step, **({"selector_key": condition["selector_key"]} if condition.get("selector_key") else {})},
+                    context,
+                    state_name=state_name,
+                )
+                match = self._state_matches(manual, state_name, element_state)
+                if match["matched"]:
+                    raise RuntimeError(f"Expected state not to be {state_name}")
+            if self._is_element_state_condition(condition):
+                condition_step = dict(step)
+                if condition.get("selector_key"):
+                    condition_step["selector_key"] = condition["selector_key"]
+                _, element_state, _ = await self._read_step_element_state(
+                    manual,
+                    condition_step,
+                    context,
+                )
+                condition_without_selector = {
+                    key: value for key, value in condition.items() if key != "selector_key"
+                }
+                match = self._condition_matches(condition_without_selector, element_state)
+                if not match["matched"]:
+                    raise RuntimeError(f"Element state condition failed: {match['failed_condition']}")
             if "url_contains" in condition:
                 expected = str(self._render_value(condition["url_contains"], context))
                 if expected not in self.browser.page.url:
@@ -599,7 +971,8 @@ class ManualRunner:
                 key = str(condition["output_exists"])
                 if not outputs.get(key) and not result.get(key):
                     raise RuntimeError(f"Expected output to exist: {key}")
-            selector_key = condition.get("selector_visible") or condition.get("visible")
+            visible_value = condition.get("selector_visible") or condition.get("visible")
+            selector_key = visible_value if not isinstance(visible_value, bool) else None
             if selector_key:
                 selectors = self._selectors_for(manual, {"selector_key": selector_key}, context)
                 if not selectors:
@@ -622,11 +995,30 @@ class ManualRunner:
                         continue
                 if not matched:
                     raise RuntimeError(f"Success selector is not visible: {selector_key}")
-            if "text_contains" in condition:
+            if "text_contains" in condition and not condition.get("selector_key"):
                 expected_text = str(self._render_value(condition["text_contains"], context))
                 body_text = outputs.get("observe", {}).get("body_text", "")
                 if expected_text not in body_text:
                     raise RuntimeError(f"Observed body text does not contain: {expected_text}")
+
+    def _is_element_state_condition(self, condition: dict[str, Any]) -> bool:
+        if condition.get("selector_key") and len(condition) == 1:
+            return False
+        state_keys = {
+            "attribute_equals",
+            "attribute_contains",
+            "text_not_contains",
+            "class_contains",
+            "class_not_contains",
+            "enabled",
+            "checked",
+            "selected",
+        }
+        if any(key in condition for key in state_keys):
+            return True
+        if "text_contains" in condition and condition.get("selector_key"):
+            return True
+        return isinstance(condition.get("visible"), bool)
 
     def _build_context(
         self,

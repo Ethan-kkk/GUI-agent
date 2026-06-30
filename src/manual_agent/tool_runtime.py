@@ -144,6 +144,31 @@ class ManualAgentTools:
             extra_keywords=extra_keywords,
         )
 
+    async def browser_get_element_state(
+        self,
+        selector: str,
+        attributes: list[str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        return await self.call_tool(
+            "browser_get_element_state",
+            {"selector": selector, "attributes": attributes or [], "timeout_ms": timeout_ms},
+            lambda: self._browser_get_element_state(selector, attributes, timeout_ms),
+        )
+
+    async def _browser_get_element_state(
+        self,
+        selector: str,
+        attributes: list[str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        await self.browser.start()
+        return await self.browser.get_element_state(
+            selector,
+            attributes=attributes,
+            timeout_ms=timeout_ms or self.config.timeout_ms,
+        )
+
     async def browser_click_text(self, text: str, exact: bool = False) -> dict[str, Any]:
         return await self.call_tool(
             "browser_click_text",

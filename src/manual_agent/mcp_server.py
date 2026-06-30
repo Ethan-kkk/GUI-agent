@@ -39,6 +39,20 @@ async def browser_detect_blockers(
 
 
 @mcp.tool()
+async def browser_get_element_state(
+    selector: str,
+    attributes: list[str] | None = None,
+    timeout_ms: int | None = None,
+) -> dict[str, Any]:
+    """Read generic DOM state for one element."""
+    return await tools.browser_get_element_state(
+        selector=selector,
+        attributes=attributes or [],
+        timeout_ms=timeout_ms,
+    )
+
+
+@mcp.tool()
 async def browser_click_text(text: str, exact: bool = False) -> dict[str, Any]:
     """Click the first visible element matching text."""
     return await tools.browser_click_text(text=text, exact=exact)
