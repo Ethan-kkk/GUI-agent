@@ -15,43 +15,6 @@ def now_iso() -> str:
 
 
 @dataclass
-class TaskRunRecord:
-    task_name: str
-    start_time: str
-    end_time: str | None = None
-    duration: float | None = None
-    token_usage: TokenUsage = 0
-    success: bool = False
-    error_message: str | None = None
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-    @classmethod
-    def start(cls, task_name: str, metadata: dict[str, Any] | None = None) -> "TaskRunRecord":
-        return cls(task_name=task_name, start_time=now_iso(), metadata=metadata or {})
-
-    def finish(
-        self,
-        success: bool,
-        token_usage: TokenUsage = 0,
-        error_message: str | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> "TaskRunRecord":
-        self.end_time = now_iso()
-        started_at = datetime.fromisoformat(self.start_time)
-        ended_at = datetime.fromisoformat(self.end_time)
-        self.duration = round((ended_at - started_at).total_seconds(), 3)
-        self.success = success
-        self.token_usage = token_usage
-        self.error_message = error_message
-        if metadata:
-            self.metadata.update(metadata)
-        return self
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-@dataclass
 class StepRunRecord:
     step_name: str
     start_time: str
@@ -99,38 +62,6 @@ class StepRunRecord:
         return asdict(self)
 
 
-class Evaluator:
-    """Append-only JSONL evaluator log writer."""
-
-    def __init__(self, log_path: str | Path = "logs/evaluator_runs.jsonl") -> None:
-        self.log_path = Path(log_path)
-        self.log_path.parent.mkdir(parents=True, exist_ok=True)
-
-    def start_run(self, task_name: str, metadata: dict[str, Any] | None = None) -> TaskRunRecord:
-        return TaskRunRecord.start(task_name=task_name, metadata=metadata)
-
-    def finish_run(
-        self,
-        record: TaskRunRecord,
-        success: bool,
-        token_usage: TokenUsage = 0,
-        error_message: str | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> TaskRunRecord:
-        record.finish(
-            success=success,
-            token_usage=token_usage,
-            error_message=error_message,
-            metadata=metadata,
-        )
-        self.write(record)
-        return record
-
-    def write(self, record: TaskRunRecord) -> None:
-        with self.log_path.open("a", encoding="utf-8") as file:
-            file.write(json.dumps(record.to_dict(), ensure_ascii=False) + "\n")
-
-
 class StepLogger:
     """Append-only JSONL writer for per-step automation diagnostics."""
 
@@ -168,105 +99,6 @@ class StepLogger:
         return record
 
     def write(self, record: StepRunRecord) -> None:
-        with self.log_path.open("a", encoding="utf-8") as file:
-            file.write(json.dumps(record.to_dict(), ensure_ascii=False) + "\n")
-
-
-@dataclass
-class ExperimentRunRecord:
-    mode: str
-    run_id: int
-    task_name: str
-    start_time: str
-    end_time: str | None = None
-    duration: float | None = None
-    token_usage: TokenUsage = 0
-    success: bool = False
-    failed_step: str | None = None
-    error_message: str | None = None
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-    @classmethod
-    def start(
-        cls,
-        mode: str,
-        run_id: int,
-        task_name: str,
-        metadata: dict[str, Any] | None = None,
-    ) -> "ExperimentRunRecord":
-        return cls(
-            mode=mode,
-            run_id=run_id,
-            task_name=task_name,
-            start_time=now_iso(),
-            metadata=metadata or {},
-        )
-
-    def finish(
-        self,
-        success: bool,
-        token_usage: TokenUsage = 0,
-        failed_step: str | None = None,
-        error_message: str | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> "ExperimentRunRecord":
-        self.end_time = now_iso()
-        started_at = datetime.fromisoformat(self.start_time)
-        ended_at = datetime.fromisoformat(self.end_time)
-        self.duration = round((ended_at - started_at).total_seconds(), 3)
-        self.success = success
-        self.token_usage = token_usage
-        self.failed_step = failed_step
-        self.error_message = error_message
-        if metadata:
-            self.metadata.update(metadata)
-        return self
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-class ExperimentLogger:
-    """Append-only JSONL writer for baseline/manual comparison runs."""
-
-    def __init__(self, log_path: str | Path = "logs/experiment_results.jsonl") -> None:
-        self.log_path = Path(log_path)
-        self.log_path.parent.mkdir(parents=True, exist_ok=True)
-
-    def start_run(
-        self,
-        mode: str,
-        run_id: int,
-        task_name: str,
-        metadata: dict[str, Any] | None = None,
-    ) -> ExperimentRunRecord:
-        return ExperimentRunRecord.start(
-            mode=mode,
-            run_id=run_id,
-            task_name=task_name,
-            metadata=metadata,
-        )
-
-    def finish_run(
-        self,
-        record: ExperimentRunRecord,
-        success: bool,
-        token_usage: TokenUsage = 0,
-        failed_step: str | None = None,
-        error_message: str | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> ExperimentRunRecord:
-        record.finish(
-            success=success,
-            token_usage=token_usage,
-            failed_step=failed_step,
-            error_message=error_message,
-            metadata=metadata,
-        )
-        self.write(record)
-        return record
-
-    def write(self, record: ExperimentRunRecord) -> None:
         with self.log_path.open("a", encoding="utf-8") as file:
             file.write(json.dumps(record.to_dict(), ensure_ascii=False) + "\n")
 

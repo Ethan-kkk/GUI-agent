@@ -13,8 +13,6 @@ manuals:
   description: 在文章页赞同/取消赞同（幂等）。
 - name: zhihu/comment
   description: 在文章页发表评论（需 confirm_comment）。
-- name: zhihu/article_actions
-  description: 已拆分为 zhihu/favorite、zhihu/like、zhihu/upvote、zhihu/comment 四个独立手册。
 - name: zhihu/full_benchmark
   description: 组合发文和文章页动作的 benchmark 编排手册。
 notes:
