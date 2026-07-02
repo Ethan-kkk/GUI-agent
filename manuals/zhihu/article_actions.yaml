@@ -153,6 +153,7 @@ states:
 steps:
 - name: detect_comment_entry
   tool: browser_wait_for_selector
+  skip_if_missing_arg: comment_text
   selector_key: comment_entry
   success_conditions:
   - selector_visible: comment_entry
@@ -188,6 +189,7 @@ steps:
   - screenshot
 - name: detect_like_button
   tool: browser_wait_for_selector
+  skip_if_arg_false: ensure_like
   selector_key: like_button
   success_conditions:
   - selector_visible: like_button
@@ -230,6 +232,7 @@ steps:
   - screenshot
 - name: detect_upvote_button
   tool: browser_wait_for_selector
+  skip_if_arg_false: ensure_upvote
   selector_key: upvote_button
   success_conditions:
   - selector_visible: upvote_button
