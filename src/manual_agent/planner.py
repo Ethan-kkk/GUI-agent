@@ -1,15 +1,24 @@
-"""Planner — one LLM call per Agent round.
+"""Planner — ReAct-style LLM planner.
 
-Translates natural-language tasks into structured Plans:
-  plan_type=manual   → matched existing manuals → Executor runs manual_run
-  plan_type=tool_plan → no manual matched → Executor runs raw browser tools
-  plan_type=clarify   → need more info from user
-  plan_type=done      → task is finished (or cannot be completed)
+Each call to plan() produces ONE action (observe / tool / manual / done / clarify),
+not a full sequence. The Agent loop calls plan() repeatedly, feeding back the result
+of each action, so the LLM always sees what just happened before deciding the next step.
 
-Design:
-  - Exactly ONE LLM call per plan(). No loops, no tool-calling recursion.
-  - Manual catalog is passed as text in the system prompt — no vector search needed.
-  - LLM provider is pluggable (OpenAI-compatible API).
+This is the core of the "observe → think → act" loop. Information flow:
+
+    Agent → plan(task, trace, manual_catalog, page_state)
+              ↓ LLM sees: full action history + last observe result
+              ↓ returns: ONE next action
+    Agent → executor.execute(action)
+              ↓ result appended to trace
+    Agent → plan(task, trace, ...) again
+              ↓ until LLM returns done / clarify
+
+Design principles:
+  - ZERO site-specific knowledge in the prompt. No zhihu/xiaohongshu/etc. selectors.
+  - Manuals are passed as a catalog; LLM picks one when it matches, else uses raw tools.
+  - The full observe snapshot (interactive_elements) is fed back, so the LLM has enough
+    information to decide concrete actions — this is what fixes the "信息不足" problem.
 """
 
 from __future__ import annotations
@@ -27,7 +36,7 @@ try:
     if _env_path.exists():
         load_dotenv(_env_path)
 except ImportError:
-    pass  # python-dotenv not installed — rely on real env vars
+    pass
 
 from manual_agent.logger import setup_logger
 
@@ -35,227 +44,267 @@ from manual_agent.logger import setup_logger
 # ── Data types ───────────────────────────────────────────────────────────────
 
 @dataclass
-class Plan:
-    plan_type: str  # "manual" | "tool_plan" | "clarify" | "done"
-    steps: list[dict[str, Any]] = field(default_factory=list)
-    question: str | None = None       # for clarify
+class Action:
+    """One ReAct step produced by the planner."""
+    action_type: str  # "observe" | "tool" | "manual" | "done" | "clarify"
     reasoning: str = ""
-    suggested_manual_name: str | None = None  # for tool_plan → candidate creation
+    # for tool
+    tool: str = ""
+    args: dict[str, Any] = field(default_factory=dict)
+    # for manual
+    manual_name: str = ""
+    manual_args: dict[str, Any] = field(default_factory=dict)
+    dry_run: bool = True
+    # for clarify
+    question: str = ""
+    # for done / candidate creation
+    suggested_manual_name: str | None = None
 
 
-# ── Prompts ──────────────────────────────────────────────────────────────────
+# Keep backward-compatible alias
+Plan = Action
 
-SYSTEM_PROMPT_TEMPLATE = """你是一个浏览器自动化 Agent 的规划器。你的任务是：根据用户的自然语言需求，选择最合适的执行方案。
 
-## 核心原则
+# ── Prompt ───────────────────────────────────────────────────────────────────
 
-1. **观察 → 行动 → 验证**：打开新页面或执行关键操作后，先 browser_observe 查看当前页面状态，再决定下一步。
-2. **不确定时先观察**：如果你不知道当前页面长什么样、有哪些元素，加一步 browser_observe。
-3. **优先匹配手册**：如果用户任务能匹配上面任一操作手册，直接选择它（plan_type="manual"）。多个手册可以组合。
-4. **无手册时用通用工具**：如果没有匹配的手册，判断是否能用通用浏览器工具完成任务。如果可以，输出 plan_type="tool_plan"。
-5. **每次只规划当前能确定的步骤**：如果当前页面有登录/验证码/反爬，优先处理这些阻塞。
-6. **信息不够时反问**：如果任务描述不完整（如"发文章"但没说什么内容），输出 plan_type="clarify"。
-7. **任务完成时**：当前步骤已全部完成，输出 plan_type="done"。
-8. **manual_name 精确匹配**：manual 类型的 step 中，manual_name 必须使用上面"可用操作手册"中列出的 id 值。
+SYSTEM_PROMPT = """你是一个浏览器自动化 Agent 的大脑，采用 ReAct（观察→思考→行动）工作方式。
 
-## 可用操作手册
+你的目标：根据用户的自然语言任务，通过反复"观察页面 → 思考 → 执行一个动作"来完成它。
 
-每个手册的"manual_name"是调用时要用的标识符。
+## 你拥有的能力
+
+### 1. 操作手册（手册是别人沉淀好的经验，能用就用，省时省 token）
+下面列出所有可用手册。如果用户任务能对应到某个手册，优先用它（action_type="manual"）。
 
 {manual_catalog}
 
-## 通用浏览器工具（当没有匹配的手册时可用）
+### 2. 通用浏览器工具（没有匹配手册时，靠观察自己想办法完成）
+- browser_open_url(url) — 打开网页
+- browser_observe() — 观察当前页面，返回 URL、标题、正文摘要、可交互元素列表（每个元素含 index/tag/text/href/aria_label）。**这是你了解页面的主要方式**
+- browser_click_selector(selector) — 用 CSS 选择器点击元素
+- browser_click_text(text, exact=false) — 按可见文字点击（容易被浮层遮挡，优先用 selector）
+- browser_fill_selector(selector, value) — 填写输入框
+- browser_press(key) — 按键（Enter / Escape / Tab 等）
+- browser_wait_for_selector(selector) — 等待元素出现
+- browser_get_element_state(selector) — 读取单个元素详细状态
+- browser_detect_blockers() — 检测登录/验证码/反爬
 
-- browser_open_url(url: str) → 打开网页
-- browser_observe() → 获取当前页面摘要（URL、标题、可交互元素列表，每个元素包含 index/tag/text/href/aria_label 等字段）
-- browser_click_text(text: str, exact: bool = False) → 按可见文本点击元素。**注意：这个方法会匹配文本而非链接元素，遇到浮层遮挡会失败。对于搜索结果页的链接，请用 browser_click_selector 并指定 href 属性选择器**
-- browser_click_selector(selector: str) → 按 CSS selector 点击元素。**这是打开链接的首选方法**。对于搜索结果页的文章链接，使用 a[href*="/p/"] 或 a[href*="特定的URL片段"]，不要用 browser_click_text。
-- browser_fill_selector(selector: str, value: str) → 填写输入框
-- browser_press(key: str) → 发送键盘按键（如 "Enter"、"Escape"）
-- browser_wait_for_selector(selector: str) → 等待元素出现
-- browser_get_element_state(selector: str) → 读取元素状态
-- browser_screenshot() → 截屏
-- browser_detect_blockers() → 检测页面是否有登录/验证码/反爬
+## ReAct 工作方式（核心）
 
-## 规划规则
+每一轮你只输出**一个动作**，然后系统执行它、把结果反馈给你，你再决定下一个动作。
 
-1. **优先匹配手册**：如果用户任务能匹配上面任一操作手册，直接选择它（plan_type="manual"）。多个手册可以组合。
-2. **无手册时用通用工具**：如果没有匹配的手册，判断是否能用上述通用浏览器工具完成任务。如果可以，输出 plan_type="tool_plan"，给出**真实有效的** CSS selector 和步骤。
-   - **selector 必须从当前页面状态的 interactive_elements 中选取，不能自己编造。** 每个 tool step 的 selector 参数必须是一个有效的 CSS selector（如 `a[href*="/p/"]`），不能是中文描述。
-   - 如果当前的"当前页面状态"中没有足够数据来确定 selector，必须先加一步 browser_observe。
-3. **每次只规划当前能确定的步骤**：如果当前页面有登录/验证码/反爬，优先处理这些阻塞。
-4. **信息不够时反问**：如果任务描述不完整（如"发文章"但没说什么内容），输出 plan_type="clarify"。
-5. **任务完成时**：当前步骤已全部完成，输出 plan_type="done"。
-6. **manual_name 精确匹配**：在 manual 类型的 step 中，manual_name 字段必须使用上面"可用操作手册"中列出的 id 值，不得自己编造。例如上面列出 id: zhihu/search，则 manual_name 必须是 "zhihu/search"。
+思考时遵循这个循环：
+1. **观察**：如果不知道当前页面长什么样，先 browser_observe。观察结果会以"可交互元素列表"的形式给你，每个元素告诉你页面上有什么按钮/链接/输入框。
+2. **思考**：根据观察到的元素 + 用户目标，推理下一步该做什么。selector 必须从观察到的元素里推导，不能凭空编造。
+3. **行动**：输出一个动作执行。
+4. **验证**：执行后系统会把结果告诉你（包括新的观察）。确认上一步是否达到了预期——如果没达到（比如点了按钮没反应、弹出了意外面板），重新观察+思考，调整策略。
 
-## 当前页面状态
+## 关键原则
+
+- **先观察再行动**：除非第一步就要打开网址，否则不确定页面状态时先 observe。
+- **每次行动后都要判断是否成功**：如果点击后页面没按预期变化，可能是状态不同导致行为不同（比如同一个按钮在"已收藏"和"未收藏"状态下点击行为不同）。重新观察当前状态，再决定。
+- **遇到意外面板/弹窗**：观察它里面有什么元素，找到能达成目标的那个去点。
+- **selector 必须真实**：只能用 observe 返回的 interactive_elements 里出现过的特征来构造 selector，不能编造。如果观察结果里没看到能达成目标的元素，再 observe 一次（可能需要滚动或等待加载）。
+- **手册失败就降级**：如果用了手册但没成功（系统会告诉你失败原因），改用通用工具自己观察完成。
+- **完成就 done**：目标达成了，输出 action_type="done"。
+- **信息不够就 clarify**：任务描述不足以行动（比如让发文章但没给内容），输出 action_type="clarify" 并附上要问用户的问题。
+
+## 当前用户任务
+
+{task}
+
+## 当前页面状态（最近一次 observe 的结果）
 
 {page_state}
 
-## 对话上下文
+## 行动历史（你之前做了什么、结果如何）
 
-{context}
+{trace}
 
 ## 输出格式
 
-必须输出严格的 JSON，不要包含任何其他文字：
+只输出一个 JSON 对象，不要任何其他文字：
 
+观察页面：
 ```json
-{{
-  "plan_type": "manual",
-  "reasoning": "简要说明选择逻辑",
-  "steps": [
-    {{
-      "type": "manual",
-      "manual_name": "zhihu/search",
-      "dry_run": true,
-      "args": {{"keyword": "AI Agent"}}
-    }},
-    {{
-      "type": "manual",
-      "manual_name": "zhihu/article_actions",
-      "dry_run": true,
-      "args": {{"ensure_favorite": true, "favorite_desired_state": "favorite_active"}}
-    }}
-  ]
-}}
+{{"action_type": "observe", "reasoning": "为什么需要观察", "tool": "browser_observe", "args": {{}}}}
 ```
 
-对于 tool_plan：
+执行通用工具（举例打开网址）：
 ```json
-{{
-  "plan_type": "tool_plan",
-  "reasoning": "没有匹配的手册，使用通用浏览器工具",
-  "suggested_manual_name": "github/create_repo",
-  "steps": [
-    {{
-      "type": "tool",
-      "tool": "browser_open_url",
-      "args": {{"url": "https://github.com/new"}}
-    }}
-  ]
-}}
+{{"action_type": "tool", "reasoning": "需要先打开目标页面", "tool": "browser_open_url", "args": {{"url": "https://..."}}}}
 ```
 
-对于 clarify：
+执行通用工具（举例点击）：
 ```json
-{{
-  "plan_type": "clarify",
-  "question": "请问文章标题和正文内容是什么？"
-}}
+{{"action_type": "tool", "reasoning": "观察到收藏按钮 aria-label 是收藏，点击它", "tool": "browser_click_selector", "args": {{"selector": "button[aria-label*='收藏']"}}}}
 ```
 
-对于 done：
+执行手册：
 ```json
-{{
-  "plan_type": "done",
-  "reasoning": "所有步骤已完成"
-}}
-```"""
+{{"action_type": "manual", "reasoning": "任务匹配到搜索手册", "manual_name": "zhihu/search", "manual_args": {{"keyword": "AI Agent"}}, "dry_run": true}}
+```
+
+需要问用户：
+```json
+{{"action_type": "clarify", "reasoning": "任务描述不完整", "question": "请问文章标题和正文是什么？"}}
+```
+
+任务完成：
+```json
+{{"action_type": "done", "reasoning": "收藏按钮状态已变为已收藏，目标达成"}}
+```
+
+记住：每轮只输出一个动作。selector 必须来自观察结果。"""
 
 
 # ── Planner ──────────────────────────────────────────────────────────────────
 
 class Planner:
-    """One-shot LLM planner. One call = one plan."""
+    """ReAct planner. One call = one action."""
 
     def __init__(self, model: str | None = None) -> None:
         self.model = model or os.environ.get("MANUAL_AGENT_MODEL", "gpt-4o")
         self.api_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("ANTHROPIC_API_KEY") or ""
         self.base_url = os.environ.get("MANUAL_AGENT_BASE_URL") or os.environ.get("OPENAI_BASE_URL", "")
         self.logger = setup_logger(__name__)
+        # Track token usage across all calls in a run
+        self.token_usage: dict[str, int] = {"prompt": 0, "completion": 0, "total": 0}
 
     async def plan(
         self,
         task: str,
         manual_catalog: list[dict[str, Any]],
-        context: Any = None,  # AgentContext
+        trace: list[dict[str, Any]] | None = None,
         page_state: dict[str, Any] | None = None,
-    ) -> Plan:
-        """Generate a plan for the given task.
+    ) -> Action:
+        """Produce ONE next action given the task, history, and current page state.
 
         Args:
             task: The user's natural-language request.
-            manual_catalog: List of {name, manual_path, description, args_schema} dicts.
-            context: AgentContext with accumulated round state.
-            page_state: {url, title, body_summary} or None if browser not yet started.
+            manual_catalog: List of {manual_name, display_name, description, args_summary}.
+            trace: Full action history — each item is {action, result} from prior rounds.
+            page_state: Latest observe snapshot {url, title, body_summary, interactive_elements}
+                        or None if browser not yet started.
         """
-        # Build manual catalog text
-        catalog_lines: list[str] = []
-        for m in manual_catalog:
-            catalog_lines.append(
-                f"- {m.get('display_name', '')}\n   id: {m.get('manual_name','')}\n   {m.get('description','')}\n   参数: {m.get('args_summary','无')}"
-            )
-        catalog_text = "\n".join(catalog_lines) if catalog_lines else "（暂无可用手册）"
+        catalog_text = self._build_catalog_text(manual_catalog)
+        page_text = self._build_page_text(page_state)
+        trace_text = self._build_trace_text(trace or [])
 
-        # Build context
-        context_lines: list[str] = []
-        if context is not None:
-            context_lines.append(f"当前轮次: 第{context.round}轮")
-            if context.completed_manuals:
-                context_lines.append(f"已完成的手册: {', '.join(context.completed_manuals)}")
-            if context.user_inputs:
-                context_lines.append(f"用户额外输入: {'; '.join(context.user_inputs)}")
-            if context.selectors_used:
-                context_lines.append(f"使用的 selector: {', '.join(context.selectors_used[-10:])}")
-            if context.errors:
-                recent = context.errors[-3:]
-                context_lines.append(f"最近的错误: {'; '.join(e.get('error','')[:80] for e in recent)}")
-        context_text = "\n".join(context_lines) if context_lines else "（初始状态）"
-
-        # Build page state
-        if page_state:
-            ps_lines = [
-                f"URL: {page_state.get('url', '(unknown)')}",
-                f"标题: {page_state.get('title', '(unknown)')}",
-                f"页面摘要: {page_state.get('body_summary', '')[:300]}",
-            ]
-            page_text = "\n".join(ps_lines)
-        else:
-            page_text = "（浏览器尚未启动，第一步需要打开网页）"
-
-        system_prompt = SYSTEM_PROMPT_TEMPLATE.format(
+        system_prompt = SYSTEM_PROMPT.format(
             manual_catalog=catalog_text,
+            task=task,
             page_state=page_text,
-            context=context_text,
+            trace=trace_text,
         )
+        user_message = f"用户任务: {task}\n\n请输出下一步动作。"
 
-        user_message = f"用户任务: {task}"
-
-        # Call LLM
         try:
             raw = await self._call_llm(system_prompt, user_message)
-            self.logger.info(f"LLM raw response length: {len(raw)}, first 500 chars: {raw[:500]}")
-            plan = self._parse_response(raw)
-            self.logger.info(f"Plan: type={plan.plan_type}, steps={len(plan.steps)}, reason={plan.reasoning[:100]}")
-            return plan
+            action = self._parse_response(raw)
+            self.logger.info(
+                f"Action: type={action.action_type}, "
+                f"reason={action.reasoning[:100]}"
+            )
+            return action
         except Exception as exc:
             self.logger.error(f"LLM planner failed: {exc}, falling back to clarify")
-            return Plan(
-                plan_type="clarify",
+            return Action(
+                action_type="clarify",
                 question=f"规划器遇到问题（{exc}）。请告诉我具体要做什么？",
             )
 
-    async def _call_llm(self, system_prompt: str, user_message: str) -> str:
-        """Call an OpenAI-compatible chat completion endpoint.
+    # ── prompt builders ──────────────────────────────────────────────────
 
-        Override this method or inject a different provider by setting:
-        - OPENAI_API_KEY (or ANTHROPIC_API_KEY for Anthropic)
-        - MANUAL_AGENT_BASE_URL (or OPENAI_BASE_URL)
-        - MANUAL_AGENT_MODEL
-        """
-        # Try Anthropic first if API key is set (uses the same pattern)
+    def _build_catalog_text(self, catalog: list[dict[str, Any]]) -> str:
+        if not catalog:
+            return "（暂无可用手册，请用通用浏览器工具自己完成）"
+        lines = []
+        for m in catalog:
+            lines.append(
+                f"- id: `{m.get('manual_name', '')}` — {m.get('description', '')}"
+                f"\n  参数: {m.get('args_summary', '无')}"
+            )
+        return "\n".join(lines)
+
+    def _build_page_text(self, page_state: dict[str, Any] | None) -> str:
+        if not page_state:
+            return "（浏览器尚未启动。如果第一步需要打开网页，用 browser_open_url；否则先 browser_observe 看当前页面）"
+
+        lines = [f"URL: {page_state.get('url', '(未知)')}",
+                 f"标题: {page_state.get('title', '(未知)')}"]
+
+        body = (page_state.get("body_summary") or "")[:400]
+        if body:
+            lines.append(f"正文摘要: {body}")
+
+        elements = page_state.get("interactive_elements") or []
+        if elements:
+            lines.append("可交互元素（共 {} 个）:".format(len(elements)))
+            for e in elements[:50]:  # cap to avoid token blowup
+                parts = [f"#{e.get('index','?')}", e.get("tag", "")]
+                if e.get("text"):
+                    parts.append(f"text='{e['text'][:40]}'")
+                if e.get("aria_label"):
+                    parts.append(f"aria='{e['aria_label'][:30]}'")
+                if e.get("href"):
+                    parts.append(f"href={e['href'][:70]}")
+                if e.get("placeholder"):
+                    parts.append(f"placeholder='{e['placeholder'][:30]}'")
+                lines.append("  " + " ".join(parts))
+        else:
+            lines.append("可交互元素: （空，可能页面还没加载或需要滚动）")
+
+        return "\n".join(lines)
+
+    def _build_trace_text(self, trace: list[dict[str, Any]]) -> str:
+        if not trace:
+            return "（还没有任何行动）"
+
+        lines = []
+        for i, item in enumerate(trace, 1):
+            action = item.get("action", {})
+            result = item.get("result", {})
+            atype = action.get("action_type", "?")
+            reason = action.get("reasoning", "")[:80]
+
+            if atype == "manual":
+                desc = f"执行手册 {action.get('manual_name', '')} 参数={action.get('manual_args', {})}"
+            elif atype == "tool":
+                desc = f"执行工具 {action.get('tool', '')} 参数={action.get('args', {})}"
+            elif atype == "observe":
+                desc = "观察页面"
+            else:
+                desc = atype
+
+            status = result.get("status", "?")
+            lines.append(f"[{i}] {desc} — 状态: {status}")
+            if reason:
+                lines.append(f"    动机: {reason}")
+            err = result.get("error", "")
+            if err:
+                lines.append(f"    错误: {err[:120]}")
+            # If this action produced an observe snapshot, summarize it inline
+            snap = result.get("snapshot")
+            if snap:
+                els = snap.get("interactive_elements") or []
+                lines.append(f"    观察到 {len(els)} 个可交互元素, URL={snap.get('url','')[:60]}")
+        return "\n".join(lines)
+
+    # ── LLM call ─────────────────────────────────────────────────────────
+
+    async def _call_llm(self, system_prompt: str, user_message: str) -> str:
         if self.api_key and "anthropic" in self.base_url.lower():
             return await self._call_anthropic(system_prompt, user_message)
+        return await self._call_openai(system_prompt, user_message)
 
-        # Default: OpenAI-compatible
+    async def _call_openai(self, system_prompt: str, user_message: str) -> str:
         import aiohttp
 
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.api_key}",
         }
-
         payload = {
             "model": self.model,
             "messages": [
@@ -263,144 +312,70 @@ class Planner:
                 {"role": "user", "content": user_message},
             ],
             "temperature": 0.1,
-            "max_tokens": 4096,
+            "max_tokens": 2048,
         }
-        # DeepSeek reasoning models: use low reasoning effort to make room for content
+        # DeepSeek reasoning models: use low effort so content isn't starved
         if "deepseek" in self.model.lower() and ("r1" in self.model.lower() or "v4" in self.model.lower()):
             payload["reasoning_effort"] = "low"
 
         url = self.base_url.rstrip("/") + "/v1/chat/completions" if self.base_url else "https://api.openai.com/v1/chat/completions"
 
         async with aiohttp.ClientSession() as session:
-            async with session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=60)) as resp:
+            async with session.post(url, json=payload, headers=headers,
+                                     timeout=aiohttp.ClientTimeout(total=90)) as resp:
                 if resp.status != 200:
                     body = await resp.text()
                     raise RuntimeError(f"LLM API error {resp.status}: {body[:500]}")
                 data = await resp.json()
+                self._track_tokens(data.get("usage"))
                 content = data["choices"][0]["message"]["content"]
                 reasoning = data["choices"][0]["message"].get("reasoning_content", "")
                 if not content and reasoning:
                     content = self._extract_json_from_reasoning(reasoning)
                     if not content:
-                        raise RuntimeError(
-                            "DeepSeek response: empty content (reasoning consumed all tokens). "
-                            "Try a shorter prompt or increase max_tokens."
-                        )
+                        raise RuntimeError("DeepSeek: empty content, reasoning consumed all tokens")
                 if not content:
-                    raise RuntimeError(
-                        f"Empty content from LLM. Full response: "
-                        f"{json.dumps(data, ensure_ascii=False)[:800]}"
-                    )
+                    raise RuntimeError(f"Empty content from LLM: {json.dumps(data, ensure_ascii=False)[:500]}")
                 return content
 
     async def _call_anthropic(self, system_prompt: str, user_message: str) -> str:
-        """Call Anthropic Messages API."""
         import aiohttp
-
         headers = {
             "x-api-key": self.api_key,
             "anthropic-version": "2023-06-01",
             "Content-Type": "application/json",
         }
-
         payload = {
             "model": self.model.replace("gpt-4o", "claude-sonnet-4-20250514"),
-            "max_tokens": 2000,
+            "max_tokens": 2048,
             "temperature": 0.1,
             "system": system_prompt,
-            "messages": [
-                {"role": "user", "content": user_message},
-            ],
+            "messages": [{"role": "user", "content": user_message}],
         }
-
         url = self.base_url.rstrip("/") + "/v1/messages" if self.base_url else "https://api.anthropic.com/v1/messages"
-
         async with aiohttp.ClientSession() as session:
-            async with session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=60)) as resp:
+            async with session.post(url, json=payload, headers=headers,
+                                     timeout=aiohttp.ClientTimeout(total=90)) as resp:
                 if resp.status != 200:
                     body = await resp.text()
                     raise RuntimeError(f"Anthropic API error {resp.status}: {body[:500]}")
                 data = await resp.json()
                 return data["content"][0]["text"]
 
-    def _parse_response(self, raw: str) -> Plan:
-        """Extract JSON from LLM response (may be wrapped in markdown fences)."""
-        text = raw.strip()
-
-        # Strip ```json ... ``` fences
-        if text.startswith("```"):
-            lines = text.split("\n")
-            # Remove first line (```json or ```) and last line (```)
-            text = "\n".join(lines[1:])
-            if text.rstrip().endswith("```"):
-                text = text.rstrip()[:-3]
-
-        # Strip trailing commas before ] or } (DeepSeek sometimes adds these)
-        import re
-        text = re.sub(r',\s*([}\]])', r'\1', text)
-
-        # Try to find JSON in the response
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError:
-            # Try to find { ... } in the text
-            start = text.find("{")
-            end = text.rfind("}")
-            if start >= 0 and end > start:
-                try:
-                    data = json.loads(text[start:end + 1])
-                except json.JSONDecodeError as e2:
-                    raise ValueError(
-                        f"Could not parse JSON from LLM response. "
-                        f"Raw (first 200): {raw[:200]}\n"
-                        f"Extracted (first 200): {text[start:end+1][:200]}"
-                    ) from e2
-            else:
-                raise ValueError(f"Could not parse JSON from LLM response: {raw[:300]}")
-
-        plan_type = data.get("plan_type", "clarify")
-        if plan_type not in ("manual", "tool_plan", "clarify", "done"):
-            plan_type = "clarify"
-
-        steps = data.get("steps", [])
-
-        # Normalize steps
-        normalized: list[dict[str, Any]] = []
-        for s in steps:
-            step_type = s.get("type", "tool")
-            if step_type == "manual":
-                normalized.append({
-                    "type": "manual",
-                    "manual_name": s.get("manual_name", ""),
-                    "dry_run": s.get("dry_run", True),
-                    "args": s.get("args", {}),
-                })
-            elif step_type == "tool":
-                normalized.append({
-                    "type": "tool",
-                    "tool": s.get("tool", ""),
-                    "args": s.get("args", {}),
-                })
-
-        return Plan(
-            plan_type=plan_type,
-            steps=normalized,
-            question=data.get("question"),
-            reasoning=data.get("reasoning", ""),
-            suggested_manual_name=data.get("suggested_manual_name"),
-        )
+    def _track_tokens(self, usage: dict[str, Any] | None) -> None:
+        if not usage:
+            return
+        p = usage.get("prompt_tokens", 0)
+        c = usage.get("completion_tokens", 0)
+        self.token_usage["prompt"] += p
+        self.token_usage["completion"] += c
+        self.token_usage["total"] += p + c
 
     def _extract_json_from_reasoning(self, reasoning: str) -> str:
-        """DeepSeek R1-style models sometimes put the plan in reasoning_content.
-
-        Try to find a JSON block in the reasoning text and return just the JSON.
-        """
         import re
-        # Try ```json ... ``` first
         m = re.search(r'```(?:json)?\s*\n?(.*?)```', reasoning, re.DOTALL)
         if m:
             return m.group(1).strip()
-        # Try to find { ... } in the text (last complete JSON object)
         start = reasoning.rfind('{')
         end = reasoning.rfind('}')
         if start >= 0 and end > start:
@@ -410,5 +385,51 @@ class Planner:
                 return candidate
             except json.JSONDecodeError:
                 pass
-        # Return empty — caller will handle
         return ""
+
+    # ── response parsing ─────────────────────────────────────────────────
+
+    def _parse_response(self, raw: str) -> Action:
+        text = raw.strip()
+        # Strip ```json fences
+        if text.startswith("```"):
+            lines = text.split("\n")
+            text = "\n".join(lines[1:])
+            if text.rstrip().endswith("```"):
+                text = text.rstrip()[:-3]
+
+        # Fix trailing commas
+        import re
+        text = re.sub(r',\s*([}\]])', r'\1', text)
+
+        # Parse JSON
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            start = text.find("{")
+            end = text.rfind("}")
+            if start >= 0 and end > start:
+                try:
+                    data = json.loads(text[start:end + 1])
+                except json.JSONDecodeError as e2:
+                    raise ValueError(
+                        f"Could not parse JSON. Raw (first 200): {raw[:200]}"
+                    ) from e2
+            else:
+                raise ValueError(f"Could not parse JSON: {raw[:300]}")
+
+        atype = data.get("action_type") or data.get("plan_type") or "clarify"
+        if atype not in ("observe", "tool", "manual", "done", "clarify"):
+            atype = "clarify"
+
+        return Action(
+            action_type=atype,
+            reasoning=data.get("reasoning", ""),
+            tool=data.get("tool", ""),
+            args=data.get("args", {}) or {},
+            manual_name=data.get("manual_name", ""),
+            manual_args=data.get("manual_args") or data.get("args", {}) or {},
+            dry_run=bool(data.get("dry_run", True)),
+            question=data.get("question", ""),
+            suggested_manual_name=data.get("suggested_manual_name"),
+        )

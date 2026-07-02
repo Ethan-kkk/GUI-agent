@@ -47,8 +47,10 @@ Examples:
                         help="浏览器用户数据目录（持久化登录态）")
     parser.add_argument("--timeout-ms", type=int, default=60000,
                         help="操作超时（毫秒）")
-    parser.add_argument("--max-rounds", type=int, default=5,
+    parser.add_argument("--max-rounds", type=int, default=10,
                         help="最大对话轮数")
+    parser.add_argument("--no-manual", action="store_true",
+                        help="忽略所有手册，纯 ReAct 模式（用于对照实验）")
 
     args = parser.parse_args()
 
@@ -69,18 +71,24 @@ Examples:
         timeout_ms=args.timeout_ms,
         max_rounds=args.max_rounds,
         interaction=CliInteraction(),
+        no_manual=args.no_manual,
     )
 
     agent = Agent(options)
     try:
+        mode_desc = 'dry-run (只读)' if args.dry_run else '正式执行'
+        if args.no_manual:
+            mode_desc += ' | 纯 ReAct（无手册）'
         print(f"\n任务: {task}")
-        print(f"模式: {'dry-run (只读)' if dry_run else '正式执行'}")
+        print(f"模式: {mode_desc}")
         print()
         result = await agent.run(task)
         print(f"\n{'='*60}")
         print(f"状态: {'成功' if result.success else '失败' if result.errors else '需要人工'}")
         print(f"轮数: {result.rounds}")
         print(f"耗时: {result.duration_seconds:.1f}s")
+        if result.token_usage:
+            print(f"Token: {result.token_usage.get('total', 0)}")
         if result.selectors_used:
             print(f"使用的选择器: {', '.join(result.selectors_used[:10])}")
         if result.errors:

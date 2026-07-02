@@ -76,17 +76,7 @@ class Executor:
         context: Any = None,  # AgentContext
         options: Any = None,  # AgentOptions
     ) -> ExecutionResult:
-        """Execute a single plan step.
-
-        Args:
-            step: {"type": "manual", "manual_name": "...", "args": {...}}
-               or {"type": "tool", "tool": "browser_xxx", "args": {...}}
-            context: AgentContext (for optional dry_run / confirm override)
-            options: AgentOptions (for dry_run / confirm flags)
-
-        Returns:
-            ExecutionResult with status and metadata.
-        """
+        """Execute a single plan step (legacy batch-step interface)."""
         step_type = step.get("type", "tool")
         step_name = step.get("manual_name") or step.get("tool", "unknown")
         self.logger.info(f"Executing step: {step_name} (type={step_type})")
@@ -109,6 +99,76 @@ class Executor:
                 message=str(exc),
                 screenshot_path=screenshot_path,
             )
+
+    async def execute_action(
+        self,
+        action: Any,  # planner.Action
+        options: Any = None,
+    ) -> dict[str, Any]:
+        """Execute ONE ReAct action and return a result dict for the trace.
+
+        Returns:
+            {status: "ok"|"blocked"|"needs_input"|"failed",
+             error: str, snapshot: {...}|None, metadata: {...}}
+        """
+        atype = action.action_type
+        try:
+            if atype == "observe":
+                await self.browser.start()
+                snap = await self.browser.observe(max_text_chars=1200, max_elements=60)
+                return {"status": "ok", "snapshot": snap}
+
+            if atype == "tool":
+                # Reuse the legacy tool dispatch by converting action → step
+                step = {"type": "tool", "tool": action.tool, "args": action.args}
+                result = await self.execute(step, None, options)
+                return self._result_to_trace(result)
+
+            if atype == "manual":
+                step = {
+                    "type": "manual",
+                    "manual_name": action.manual_name,
+                    "args": action.manual_args,
+                    "dry_run": action.dry_run,
+                }
+                result = await self.execute(step, None, options)
+                return self._result_to_trace(result)
+
+            if atype == "done":
+                return {"status": "ok", "done": True}
+
+            if atype == "clarify":
+                return {"status": "needs_input", "question": action.question}
+
+            return {"status": "failed", "error": f"Unknown action type: {atype}"}
+        except Exception as exc:
+            self.logger.error(f"Action '{atype}' failed: {exc}")
+            screenshot_path = await self._take_failure_screenshot(atype)
+            return {
+                "status": "failed",
+                "error": str(exc),
+                "screenshot_path": str(screenshot_path) if screenshot_path else None,
+            }
+
+    def _result_to_trace(self, result: ExecutionResult) -> dict[str, Any]:
+        """Convert ExecutionResult (legacy) into a trace dict for ReAct."""
+        status_map = {
+            StepStatus.OK: "ok",
+            StepStatus.BLOCKED: "blocked",
+            StepStatus.NEEDS_INPUT: "needs_input",
+            StepStatus.FAILED: "failed",
+        }
+        out: dict[str, Any] = {
+            "status": status_map.get(result.status, "failed"),
+            "message": result.message,
+        }
+        if result.metadata:
+            # If this was an observe, surface the snapshot directly
+            if isinstance(result.metadata, dict) and "snapshot" in result.metadata:
+                out["snapshot"] = result.metadata["snapshot"]
+            else:
+                out["metadata"] = result.metadata
+        return out
 
     # ── internal dispatch ────────────────────────────────────────────────
 

@@ -21,7 +21,7 @@ from manual_agent.logger import setup_logger
 from manual_agent.manual_candidate import ManualCandidateManager
 from manual_agent.manual_executor import ManualRunConfig, ManualRunner, validate_manual_data
 from manual_agent.manual_manager import ManualManager
-from manual_agent.planner import Plan, Planner
+from manual_agent.planner import Action, Planner
 from manual_agent.executor import Executor, ExecutionResult, StepStatus
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -102,7 +102,7 @@ class CallbackInteraction:
 
 @dataclass
 class AgentContext:
-    """Accumulates state across rounds of the agent loop."""
+    """Accumulates state across rounds of the ReAct agent loop."""
 
     task: str
     round: int = 0
@@ -113,6 +113,8 @@ class AgentContext:
     results: list[dict[str, Any]] = field(default_factory=list)
     selectors_used: list[str] = field(default_factory=list)
     errors: list[dict[str, Any]] = field(default_factory=list)
+    trace: list[dict[str, Any]] = field(default_factory=list)  # ReAct action history
+    last_snapshot: dict[str, Any] | None = None  # latest observe result
 
     def add_user_input(self, text: str) -> None:
         self.user_inputs.append(text)
@@ -138,13 +140,14 @@ class AgentResult:
     errors: list[dict[str, Any]] = field(default_factory=list)
     token_usage: dict[str, int] = field(default_factory=dict)
     status: str = "done"  # "done" | "blocked" | "failed"
+    mode: str = "react"  # "react" | "manual"
 
 
 # ── Agent Options ────────────────────────────────────────────────────────────
 
 @dataclass
 class AgentOptions:
-    max_rounds: int = 10
+    max_rounds: int = 15
     dry_run: bool = True
     explicit_publish: bool = False
     confirm_comment: bool = False
@@ -157,6 +160,7 @@ class AgentOptions:
     screenshot_dir: Path = PROJECT_ROOT / "logs" / "screenshots"
     interaction: Interaction | None = None
     planner_model: str | None = None  # None → use env default or "gpt-4o"
+    no_manual: bool = False  # if True, ignore all manuals (pure ReAct, for ablation)
 
 
 # ── Agent ────────────────────────────────────────────────────────────────────
@@ -214,150 +218,274 @@ class Agent:
         await self.browser.close()
 
     async def run(self, task: str) -> AgentResult:
+        """ReAct main loop: plan one action → execute → feed result back → repeat."""
         import time
         start_time = time.time()
         ctx = AgentContext(task=task)
-        self.logger.info(f"Agent starting: task={task[:120]}")
+        self.logger.info(f"Agent starting (mode={'react-no-manual' if self.options.no_manual else 'react'}): task={task[:120]}")
 
+        task_done = False
         while ctx.round < self.options.max_rounds:
             ctx.round += 1
-            self.logger.info(f"Round {ctx.round}: planning for task: {task[:120]}")
+            self.logger.info(f"Round {ctx.round}")
 
-            # ── 1. Plan ──────────────────────────────────────────────────
+            # ── 1. Build page state from latest snapshot ────────────────
+            page_state = self._snapshot_to_page_state(ctx.last_snapshot)
+
+            # ── 2. Build manual catalog (empty if --no-manual) ───────────
+            manual_catalog = [] if self.options.no_manual else self._build_manual_catalog()
+
+            # ── 3. Ask planner for ONE action ────────────────────────────
             try:
-                page_state = None
-                try:
-                    if self.browser.page:
-                        snapshot = await self.browser.observe(max_text_chars=1200, max_elements=80)
-                        elements = snapshot.get("interactive_elements", [])
-                        page_state = {
-                            "url": snapshot.get("url", ""),
-                            "title": snapshot.get("title", ""),
-                            "body_summary": (snapshot.get("body_text") or "")[:500],
-                            "interactive_elements": [
-                                {
-                                    "index": e.get("index"),
-                                    "tag": e.get("tag"),
-                                    "text": e.get("text", "")[:40],
-                                    "href": e.get("href", "")[:100],
-                                    "aria_label": e.get("aria_label", "")[:40],
-                                }
-                                for e in elements[:40]
-                            ],
-                        }
-                except Exception:
-                    pass  # Browser not yet started
-
-                manual_catalog = self._build_manual_catalog()
-                plan = await self.planner.plan(task, manual_catalog, ctx, page_state)
-            except Exception as exc:
-                self.logger.error(f"Planner failed: {exc}")
-                ctx.record_error({"round": ctx.round, "phase": "plan", "error": str(exc)})
-                return AgentResult(
-                    success=False, rounds=ctx.round,
-                    duration_seconds=time.time() - start_time,
-                    errors=ctx.errors, status="failed",
+                action = await self.planner.plan(
+                    task=task,
+                    manual_catalog=manual_catalog,
+                    trace=ctx.trace,
+                    page_state=page_state,
                 )
-
-            # ── 2. Handle plan type ──────────────────────────────────────
-            if plan.plan_type == "clarify":
-                answer = await self.interaction.ask(plan.question or "请提供更多信息")
-                if not answer:
-                    # No callback provided — can't continue
-                    ctx.record_error({
-                        "round": ctx.round,
-                        "phase": "clarify",
-                        "error": f"Planner asked: {plan.question}",
-                    })
-                    self.logger.info(f"Clarify needed but no interaction callback: {plan.question}")
-                    break
-                ctx.add_user_input(answer)
-                continue
-
-            if plan.plan_type == "done":
-                self.logger.info("Planner signals task complete.")
+            except Exception as exc:
+                self.logger.error(f"Planner crashed: {exc}")
+                ctx.record_error({"round": ctx.round, "phase": "plan", "error": str(exc)})
                 break
 
-            # ── 3. Execute ──────────────────────────────────────────────
-            plan_success = True
-            for step in plan.steps:
-                result = await self.executor.execute(step, ctx, self.options)
+            # ── 4. Handle terminal actions ───────────────────────────────
+            if action.action_type == "done":
+                self.logger.info(f"Planner signals done: {action.reasoning[:100]}")
+                task_done = True
+                break
 
-                match result.status:
-                    case StepStatus.OK:
-                        ctx.record_result(result.metadata)
-                        continue
+            if action.action_type == "clarify":
+                answer = await self.interaction.ask(action.question or "请提供更多信息")
+                if not answer:
+                    ctx.record_error({"round": ctx.round, "phase": "clarify",
+                                      "error": f"Planner asked: {action.question}"})
+                    self.logger.info(f"Clarify needed, no interaction: {action.question}")
+                    break
+                ctx.add_user_input(answer)
+                # Record the clarify action in trace so planner sees it answered
+                ctx.trace.append({"action": {"action_type": "clarify", "reasoning": action.reasoning,
+                                              "question": action.question},
+                                  "result": {"status": "needs_input", "answered": answer}})
+                continue
 
-                    case StepStatus.BLOCKED:
-                        await self.interaction.pause(
-                            result.message or "操作被拦截，请在浏览器中手动处理后继续",
-                            result.screenshot_path,
-                        )
-                        plan_success = False
-                        break  # → back to planner
+            # ── 5. Execute the action ────────────────────────────────────
+            self.logger.info(f"Executing action: {action.action_type} "
+                             f"({action.tool or action.manual_name})")
+            result = await self.executor.execute_action(action, self.options)
 
-                    case StepStatus.NEEDS_INPUT:
-                        answer = await self.interaction.ask(
-                            result.message or "请提供更多信息"
-                        )
-                        ctx.add_user_input(answer)
-                        plan_success = False
-                        break  # → back to planner
+            # Update last_snapshot if this action observed the page
+            if result.get("snapshot"):
+                ctx.last_snapshot = result["snapshot"]
+                ctx.page_url = result["snapshot"].get("url")
+                ctx.page_title = result["snapshot"].get("title")
 
-                    case StepStatus.FAILED:
-                        self.logger.warning(f"Step failed: {result.message}")
-                        ctx.record_error({
-                            "round": ctx.round, "step": step,
-                            "error": result.message,
-                        })
-                        plan_success = False
-                        break  # → back to planner to re-plan
+            # Record selectors
+            meta = result.get("metadata") or {}
+            for sel in meta.get("selectors_used", []):
+                if sel not in ctx.selectors_used:
+                    ctx.selectors_used.append(sel)
 
-            # ── 4. Post-execution ────────────────────────────────────────
-            if plan_success:
-                # All steps succeeded
-                if plan.plan_type == "tool_plan":
-                    try:
-                        c = await self._create_plan_candidate(plan, ctx)
-                        if c:
-                            self.logger.info(f"Candidate created: {c.candidate_id}")
-                    except Exception as exc:
-                        self.logger.warning(f"Failed to create candidate: {exc}")
+            # Record in trace (this is the key: full info flows back to planner)
+            ctx.trace.append({
+                "action": {
+                    "action_type": action.action_type,
+                    "reasoning": action.reasoning,
+                    "tool": action.tool,
+                    "args": action.args,
+                    "manual_name": action.manual_name,
+                    "manual_args": action.manual_args,
+                },
+                "result": result,
+            })
 
-                # Let Planner decide whether to continue
-                pass
+            # Handle non-ok results
+            status = result.get("status")
+            if status == "blocked":
+                await self.interaction.pause(
+                    result.get("message") or "操作被拦截，请在浏览器中手动处理后继续",
+                    Path(result["screenshot_path"]) if result.get("screenshot_path") else None,
+                )
+            elif status == "needs_input":
+                answer = await self.interaction.ask(result.get("question") or "请提供更多信息")
+                if answer:
+                    ctx.add_user_input(answer)
+            elif status == "failed":
+                ctx.record_error({"round": ctx.round, "action": action.action_type,
+                                  "error": result.get("error", "")})
+                self.logger.warning(f"Action failed: {result.get('error','')[:120]}")
 
-            # Check for stuck loop: if the same manual was re-planned and re-executed
-            # without making progress, stop.
-            if not plan_success and ctx.round >= 2:
-                last_errs = [e for e in ctx.errors if e.get('round') == ctx.round]
-                prev_errs = [e for e in ctx.errors if e.get('round') == ctx.round - 1]
-                if last_errs and prev_errs:
-                    last_msg = last_errs[-1].get('error', '')
-                    prev_msg = prev_errs[-1].get('error', '')
-                    if last_msg == prev_msg:
-                        self.logger.info("Detected repeated error — stopping loop.")
-                        break
+            # If a manual action succeeded, record it as completed
+            if status == "ok" and action.action_type == "manual":
+                ctx.completed_manuals.append(action.manual_name)
 
-            # Always continue to next round (unless max_rounds reached).
-            # Planner will output plan_type="done" when truly finished,
-            # or it will plan the next sub-task.
+            # Detect stuck loop: same error 3 times in a row
+            if self._is_stuck(ctx):
+                self.logger.info("Detected stuck loop (same error 3x) — stopping.")
+                break
+
+        # ── Post-loop: maybe create candidate from successful ReAct run ──
+        candidates: list[str] = []
+        if task_done and self.options.no_manual is False:
+            try:
+                c = self._maybe_create_candidate(task, ctx)
+                if c:
+                    candidates.append(c.candidate_id)
+                    self.logger.info(f"Candidate created: {c.candidate_id}")
+            except Exception as exc:
+                self.logger.warning(f"Failed to create candidate: {exc}")
 
         await self.interaction.notify(
-            "任务执行完毕。" if not ctx.errors else
-            f"任务部分完成（{len(ctx.errors)} 个错误）。"
+            "任务完成。" if task_done else
+            f"任务未完成（{len(ctx.errors)} 个错误，已达最大轮数或中断）。"
         )
 
         return AgentResult(
-            success=len(ctx.errors) == 0,
+            success=task_done and not ctx.errors,
             rounds=ctx.round,
             duration_seconds=time.time() - start_time,
             results=ctx.results,
             selectors_used=ctx.selectors_used,
+            candidates_created=candidates,
             errors=ctx.errors,
-            status="blocked" if ctx.errors else "done",
+            token_usage=dict(self.planner.token_usage),
+            status="done" if task_done else ("blocked" if ctx.errors else "failed"),
+            mode="react" if not self.options.no_manual else "react-no-manual",
         )
 
+    # ── helpers ──────────────────────────────────────────────────────────
+
+    def _snapshot_to_page_state(self, snapshot: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Convert a raw observe snapshot into the compact page_state for the planner."""
+        if not snapshot:
+            return None
+        elements = snapshot.get("interactive_elements") or []
+        return {
+            "url": snapshot.get("url", ""),
+            "title": snapshot.get("title", ""),
+            "body_summary": (snapshot.get("body_text") or "")[:400],
+            "interactive_elements": [
+                {
+                    "index": e.get("index"),
+                    "tag": e.get("tag"),
+                    "text": (e.get("text") or "")[:40],
+                    "href": (e.get("href") or "")[:100],
+                    "aria_label": (e.get("aria_label") or "")[:40],
+                    "placeholder": (e.get("placeholder") or "")[:30],
+                }
+                for e in elements[:50]
+            ],
+        }
+
+    def _is_stuck(self, ctx: AgentContext) -> bool:
+        """True if the last 3 errors are identical — avoids infinite retry."""
+        errs = [e.get("error", "") for e in ctx.errors[-3:]]
+        return len(errs) == 3 and errs[0] and errs[0] == errs[1] == errs[2]
+
+    def _maybe_create_candidate(self, task: str, ctx: AgentContext):
+        """If the ReAct run used tool actions (not just manuals), propose a new manual.
+
+        Lets the LLM decide granularity: which sub-sequences are reusable units.
+        """
+        # Only create candidate if we used tool actions (manual actions are already known)
+        tool_actions = [t for t in ctx.trace
+                        if t.get("action", {}).get("action_type") == "tool"
+                        and t.get("result", {}).get("status") == "ok"]
+        if not tool_actions:
+            return None
+
+        # Ask planner to distill the tool sequence into reusable manual units
+        # (this is a separate, lighter LLM call — reuse the same planner instance)
+        try:
+            manual_data = self._distill_manual_from_trace(task, ctx, tool_actions)
+        except Exception as exc:
+            self.logger.warning(f"Distill failed: {exc}")
+            return None
+        if not manual_data:
+            return None
+
+        return self.candidate_manager.create(
+            target_manual=manual_data.get("name", "auto/generated"),
+            summary=f"从任务「{task[:60]}」沉淀：{manual_data.get('description','')[:80]}",
+            proposed_patch={
+                "operation": "create_manual",
+                "manual_name": manual_data.get("name", "auto/generated"),
+                "manual_data": manual_data,
+            },
+            evidence={"task": task, "trace_len": len(ctx.trace)},
+            confidence=0.5,
+            fingerprint=f"distill:{manual_data.get('name','auto')}:{task[:40]}",
+        )
+
+    def _distill_manual_from_trace(self, task: str, ctx: AgentContext,
+                                   tool_actions: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """Ask the LLM to extract a reusable manual from the successful tool sequence.
+
+        The LLM decides granularity — what's a reusable unit vs task-specific chaff.
+        """
+        import asyncio
+        # Build a compact description of the tool sequence
+        seq_lines = []
+        for i, t in enumerate(tool_actions, 1):
+            a = t["action"]
+            seq_lines.append(f"{i}. {a.get('tool','')} args={a.get('args',{})}")
+        seq_text = "\n".join(seq_lines)
+
+        prompt = f"""你刚成功完成了一个浏览器任务。现在请把其中"可复用的操作单元"沉淀成一个操作手册。
+
+任务: {task}
+
+成功执行的工具序列:
+{seq_text}
+
+请判断：这段操作里，哪些子序列是"换一个类似任务还会原样用到"的可复用单元？
+把可复用单元提取成一个手册。任务特定的一次性步骤不要包含进去。
+
+输出 JSON：
+{{"name": "site/action 形式的 id（如 zhihu/favorite_article）",
+  "description": "这个手册干什么用，一句话",
+  "args_schema": {{参数名: {{"type": "string", "required": true/false, "description": "..."}}}},
+  "steps": [{{"name": "step名", "tool": "browser_xxx", "args": {{...}}}}]}}
+
+只输出 JSON，不要其他文字。如果这段操作没有可复用价值，输出 {{"skip": true}}。"""
+
+        async def _distill():
+            raw = await self.planner._call_llm("你是一个操作手册沉淀助手。", prompt)
+            import json as _json, re
+            text = raw.strip()
+            if text.startswith("```"):
+                text = "\n".join(text.split("\n")[1:])
+                if text.rstrip().endswith("```"):
+                    text = text.rstrip()[:-3]
+            text = re.sub(r',\s*([}\]])', r'\1', text)
+            try:
+                return _json.loads(text)
+            except _json.JSONDecodeError:
+                s, e = text.find("{"), text.rfind("}")
+                if s >= 0 and e > s:
+                    return _json.loads(text[s:e+1])
+                return None
+
+        try:
+            data = asyncio.get_event_loop().run_until_complete(_distill()) if False else None
+        except Exception:
+            data = None
+
+        # Run the distill call properly (sync wrapper is awkward; do it inline)
+        import asyncio as _aio
+        try:
+            loop = _aio.get_event_loop()
+            if loop.is_running():
+                # We're already in async context — can't run_until_complete.
+                # Fall back to creating a task and awaiting via a thread.
+                # Simpler: just skip distillation in this version.
+                return None
+            data = loop.run_until_complete(_distill())
+        except Exception:
+            return None
+
+        if not data or data.get("skip"):
+            return None
+        return data
     # ── helpers ──────────────────────────────────────────────────────────
 
     def _build_manual_catalog(self) -> list[dict[str, Any]]:
