@@ -315,30 +315,6 @@ class Executor:
 
         elif tool_name == "browser_click_selector":
             selector = args.get("selector", "")
-            # If the selector targets a link, prefer direct URL navigation
-            # to avoid click interception by overlays on search pages
-            if selector.startswith('a['):
-                try:
-                    page = self.browser._ensure_page()
-                    # Remove :first pseudo-class since locator already uses .first
-                    clean_sel = selector.replace(':first', '').strip()
-                    loc = page.locator(clean_sel).first
-                    href = await loc.get_attribute('href')
-                    if href:
-                        if href.startswith('//'):
-                            href = 'https:' + href
-                        elif href.startswith('/'):
-                            from urllib.parse import urljoin
-                            href = urljoin(page.url, href)
-                        if href.startswith('http'):
-                            await self.browser.open_page(href)
-                            return ExecutionResult(
-                                status=StepStatus.OK,
-                                metadata={"selector_used": selector, "navigated_to": href},
-                                selectors_used=[selector],
-                            )
-                except Exception:
-                    pass  # Fall back to click
             await self.browser.click(selector)
             return ExecutionResult(
                 status=StepStatus.OK,
