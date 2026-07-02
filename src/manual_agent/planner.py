@@ -68,8 +68,8 @@ SYSTEM_PROMPT_TEMPLATE = """你是一个浏览器自动化 Agent 的规划器。
 
 - browser_open_url(url: str) → 打开网页
 - browser_observe() → 获取当前页面摘要（URL、标题、可交互元素列表，每个元素包含 index/tag/text/href/aria_label 等字段）
-- browser_click_text(text: str, exact: bool = False) → 按可见文本点击元素。注意：如果页面上有浮层/弹窗遮挡目标元素，这个方法可能失败，请用 browser_click_selector 代替
-- browser_click_selector(selector: str) → 按 CSS selector 点击元素。selector 必须是有效的 CSS 选择器（如 a[href*="/p/"]、button.submit 等），不能是中文描述
+- browser_click_text(text: str, exact: bool = False) → 按可见文本点击元素。**注意：这个方法会匹配文本而非链接元素，遇到浮层遮挡会失败。对于搜索结果页的链接，请用 browser_click_selector 并指定 href 属性选择器**
+- browser_click_selector(selector: str) → 按 CSS selector 点击元素。**这是打开链接的首选方法**。对于搜索结果页的文章链接，使用 a[href*="/p/"] 或 a[href*="特定的URL片段"]，不要用 browser_click_text。
 - browser_fill_selector(selector: str, value: str) → 填写输入框
 - browser_press(key: str) → 发送键盘按键（如 "Enter"、"Escape"）
 - browser_wait_for_selector(selector: str) → 等待元素出现
