@@ -582,9 +582,9 @@ Agent
 2. 写 `manuals/wps/*.yaml` 操作手册
 3. Agent 核心循环和 Planner 不需要改动
 
-### 7.3 MCP Server 接入（可选）
+### 7.3 MCP Server 接入（已移除）
 
-`mcp_server.py` 保留作为可选接入方式，外部 Agent（OpenCode/Hermes/Pi）可以通过 MCP 协议调用本系统的能力。但主入口是 `agent.py`（自包含 ReAct Agent），MCP Server 是补充。
+早期原型通过 `mcp_server.py` 暴露 MCP 协议供外部 Agent 调用，但实际测试中发现外部 Agent 大概率绕过 `manual_run`，手册引擎的价值发挥不出来。现已移除 MCP 层，主入口是 `agent.py`（自包含 ReAct Agent）。
 
 ---
 
@@ -615,13 +615,10 @@ GUI-agent/
 │   ├── manual_manager.py     # 手册读写管理
 │   ├── manual_candidate.py   # 候选补丁机制
 │   ├── human_checkpoint.py   # 登录/验证码检测
-│   ├── tool_runtime.py       # MCP 工具层（可选）
-│   ├── mcp_server.py         # MCP Server（可选入口）
-│   ├── evaluator.py          # 实验日志
+│   ├── evaluator.py          # 日志记录（StepLogger/ToolCallLogger）
 │   ├── cli.py                # CLI 入口
 │   └── logger.py             # 日志配置
 ├── manuals/                   # YAML 操作手册
-├── experiments/               # 实验脚本
 ├── reports/                   # 报告文档
 ├── logs/                      # 运行日志
 └── .browser-data/             # 浏览器持久化数据（登录态）
