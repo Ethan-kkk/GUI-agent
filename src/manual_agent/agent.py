@@ -228,11 +228,22 @@ class Agent:
                 page_state = None
                 try:
                     if self.browser.page:
-                        snapshot = await self.browser.observe(max_text_chars=800, max_elements=30)
+                        snapshot = await self.browser.observe(max_text_chars=1200, max_elements=80)
+                        elements = snapshot.get("interactive_elements", [])
                         page_state = {
                             "url": snapshot.get("url", ""),
                             "title": snapshot.get("title", ""),
                             "body_summary": (snapshot.get("body_text") or "")[:500],
+                            "interactive_elements": [
+                                {
+                                    "index": e.get("index"),
+                                    "tag": e.get("tag"),
+                                    "text": e.get("text", "")[:40],
+                                    "href": e.get("href", "")[:100],
+                                    "aria_label": e.get("aria_label", "")[:40],
+                                }
+                                for e in elements[:40]
+                            ],
                         }
                 except Exception:
                     pass  # Browser not yet started
