@@ -82,13 +82,7 @@ class BrowserTool:
 
     async def click(self, selector: str, timeout_ms: int | None = None) -> None:
         page = self._ensure_page()
-        try:
-            await page.locator(selector).first.click(timeout=timeout_ms or self.config.default_timeout_ms)
-        except Exception:
-            # Retry with force=True to bypass overlays (common on search pages)
-            await page.locator(selector).first.click(
-                timeout=timeout_ms or self.config.default_timeout_ms, force=True,
-            )
+        await page.locator(selector).first.click(timeout=timeout_ms or self.config.default_timeout_ms)
 
     async def click_text(self, text: str, exact: bool = False, timeout_ms: int | None = None) -> None:
         """Click the first visible element matching the given text."""
