@@ -601,8 +601,8 @@ Agent.run(task)
 
 WPS 是结构化的办公软件，操作模式相对固定（菜单栏、工具栏、文档编辑区）。技术路线：
 
-1. **对接 Windows-MCP**：Windows-MCP 提供 `computer` 和 `screen` 两类工具。`computer` 工具通过 UIA 操作控件（click/type/scroll/drag），`screen` 工具通过截图 + 视觉模型理解界面。
-2. **实现 DesktopTool**：对标 BrowserTool，提供 `observe()` / `click()` / `fill()` 等统一接口，底层调 Windows-MCP。observe 返回 UIA 控件树（类比 DOM 快照）。
+1. **调研 Windows UIA / Windows-MCP 等开源方案**：找到能以编程方式操控 WPS 窗口的底层接口。候选方案包括 Windows UIA（uiautomation Python 库）、pyautogui + pywinauto、或基于 MCP 协议的桌面自动化工具。
+2. **实现 DesktopTool**：对标 BrowserTool，提供 `observe()` / `click()` / `fill()` 等统一接口，底层对接选中的自动化方案。observe 返回 UIA 控件树（类比 DOM 快照）。
 3. **编写 WPS 手册**：`manuals/wps/*.yaml`，覆盖"新建文档"、"编辑内容"、"保存"、"导出 PDF"等操作。selector 用 UIA 属性（如 `Name='保存'`、`ControlType=Button`）。
 4. **评测指标**：同样对比有手册 vs 无手册的 ReAct，关注成功率和操作步数。
 
@@ -613,12 +613,12 @@ WPS 是结构化的办公软件，操作模式相对固定（菜单栏、工具�
 
 **微信接入路线（三阶段，第 3-4 周）**
 
-微信比 WPS 更有挑战性：UI 结构复杂（聊天列表 + 输入区 + 多种消息类型），且有 WeChat-Windows-MCP 开源项目可参考。技术路线：
+微信比 WPS 更有挑战性：UI 结构复杂（聊天列表 + 输入区 + 多种消息类型），且微信大部分 UI 是自绘控件，标准 UIA 属性可能不够用。技术路线：
 
-1. **对接 WeChat-Windows-MCP**：该项目通过 `pyautogui` + `uiautomation` + `win32api` + `Pillow` 直接操控微信窗口，支持发送/读取消息、文件传输、群聊管理、朋友圈等。不依赖第三方客户端或 HTTP API。
+1. **调研微信桌面自动化方案**：搜索 GitHub 上已有的微信自动化开源项目，评估其稳定性、维护状态、是否基于 UIA/pyautogui/图像识别等技术。
 2. **扩展 DesktopTool**：在 WPS 阶段的 DesktopTool 基础上增加微信特定的 observe 逻辑（识别聊天列表、消息气泡、输入框等控件）。
 3. **编写微信手册**：`manuals/wechat/*.yaml`，覆盖"发消息"、"发文件"、"搜索联系人"、"发朋友圈"等。
-4. **难点**：微信的 UI 元素没有标准 AutomationId（大部分是自绘控件），需要依赖坐标偏移或图像匹配作为 fallback。这恰好是"操作文档 + 视觉兜底"方案的验证场景。
+4. **难点**：微信的自绘控件可能没有标准 AutomationId，需要依赖坐标偏移或图像匹配作为 fallback。这恰好是"操作文档 + 视觉兜底"方案的验证场景。
 
 预期产出：
 - 微信手册库（`manuals/wechat/send_message.yaml` 等）
