@@ -345,9 +345,7 @@ class ManualRunner:
             if not text:
                 raise ValueError(f"browser_click_text step missing text: {step.get('name')}")
             exact = bool(step.get("exact", False))
-            await self.browser.page.get_by_text(str(text), exact=exact).first.click(
-                timeout=self._interaction_timeout_ms(step)
-            )
+            await self.browser.click_text(str(text), exact=exact, timeout_ms=self._interaction_timeout_ms(step))
             return {"selector_used": f"get_by_text:{text}", "exact": exact}
 
         if tool_name == "browser_fill_selector":
@@ -568,10 +566,18 @@ class ManualRunner:
             }
 
         corrective_action = step.get("corrective_action") or "click"
-        if corrective_action != "click":
+        if corrective_action not in ("click", "fill"):
             raise ValueError(f"Unsupported corrective_action for ensure state: {corrective_action}")
 
         _, locator, _ = await self._resolve_locator(manual, step, context)
+
+        if corrective_action == "click":
+            await locator.click(timeout=self._interaction_timeout_ms(step))
+        elif corrective_action == "fill":
+            value = step.get("corrective_value") or ""
+            if not value:
+                raise ValueError(f"corrective_action=fill requires corrective_value in step: {step.get('name')}")
+            await self._set_text(locator, str(value), step)
         await locator.click(timeout=self._interaction_timeout_ms(step))
         if step.get("post_action_wait_ms"):
             await self.browser.page.wait_for_timeout(int(step["post_action_wait_ms"]))
@@ -743,8 +749,10 @@ class ManualRunner:
             await locator.fill(text, timeout=self._interaction_timeout_ms(step))
             return
         except Exception:
+            import sys
+            select_all = "Meta+A" if sys.platform == "darwin" else "Control+A"
             await locator.click(timeout=self._interaction_timeout_ms(step))
-            await self.browser.page.keyboard.press("Control+A")
+            await self.browser.page.keyboard.press(select_all)
             await self.browser.page.keyboard.insert_text(text)
 
     def _state_matches(

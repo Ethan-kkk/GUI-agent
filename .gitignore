@@ -16,3 +16,4 @@ logs/screenshots/*
 !logs/screenshots/.gitkeep
 condaenv.*.requirements.txt
 .vscode/
+.env

@@ -1,168 +1,309 @@
+"""Executor — deterministic step dispatcher for the Agent.
+
+Takes a plan step (from Planner) and runs it. Does NOT call the LLM.
+Two step types:
+  type="manual" → manual_run → ManualRunner → BrowserTool
+  type="tool"   → directly calls BrowserTool primitive
+
+Returns ExecutionResult with a StepStatus enum that the Agent loop uses to decide:
+  OK       → continue to next step
+  BLOCKED  → pause, wait for human, then re-plan
+  NEEDS_INPUT → ask user a question, then re-plan
+  FAILED   → record error, re-plan
+"""
+
 from __future__ import annotations
 
-import asyncio
-import inspect
 from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from manual_agent.browser_tool import BrowserTool
+from manual_agent.evaluator import StepLogger
 from manual_agent.logger import setup_logger
+from manual_agent.manual_executor import ManualRunConfig, ManualRunner
 from manual_agent.manual_manager import ManualManager
-from manual_agent.planner import Planner
-from manual_agent.vision_tool import VisionTool
-from manual_agent.windows_tool import WindowsTool
 
+
+# ── Status ───────────────────────────────────────────────────────────────────
+
+class StepStatus(Enum):
+    OK = "ok"
+    BLOCKED = "blocked"          # login, captcha, anti-bot — needs human
+    NEEDS_INPUT = "needs_input"  # task missing info — needs user clarification
+    FAILED = "failed"            # technical error (selector not found, timeout, etc.)
+
+
+# ── Result ───────────────────────────────────────────────────────────────────
 
 @dataclass
 class ExecutionResult:
-    task_name: str
-    success: bool
-    used_manual: bool = False
-    fallback_used: bool = False
-    steps_executed: list[str] = field(default_factory=list)
-    error_message: str | None = None
-    details: dict[str, Any] = field(default_factory=dict)
+    status: StepStatus
+    message: str = ""
+    screenshot_path: Path | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+    selectors_used: list[str] = field(default_factory=list)
+    candidate_created: str | None = None  # candidate_id if a fallback was promoted
 
+
+# ── Executor ─────────────────────────────────────────────────────────────────
 
 class Executor:
-    """Unified task executor: manual first, planner second, fallback last."""
-
-    BROWSER_ACTIONS = {
-        "open_page",
-        "click",
-        "fill",
-        "get_text",
-        "find_element",
-        "element_exists",
-        "wait_for",
-    }
-    WINDOWS_ACTIONS = {"open_app", "click_element", "type_text", "get_ui_tree", "wait_for_element"}
-    VISION_ACTIONS = {"screenshot", "locate_element_by_text", "click_by_coordinates", "analyze_screen"}
+    """Execute plan steps deterministically. No LLM in the loop."""
 
     def __init__(
         self,
-        manual_manager: ManualManager | None = None,
-        browser_tool: BrowserTool | None = None,
-        planner: Planner | None = None,
-        windows_tool: WindowsTool | None = None,
-        vision_tool: VisionTool | None = None,
+        browser: BrowserTool,
+        manual_manager: ManualManager,
+        candidate_manager: Any = None,
+        step_log_path: Path | None = None,
+        screenshot_dir: Path | None = None,
+        timeout_ms: int = 60000,
     ) -> None:
-        self.manual_manager = manual_manager or ManualManager()
-        self.browser_tool = browser_tool
-        self.planner = planner or Planner()
-        self.windows_tool = windows_tool or WindowsTool()
-        self.vision_tool = vision_tool or VisionTool()
+        self.browser = browser
+        self.manual_manager = manual_manager
+        self.candidate_manager = candidate_manager
+        self.step_logger = StepLogger(step_log_path or Path("logs/agent_steps.jsonl"))
+        self.screenshot_dir = screenshot_dir or Path("logs/screenshots")
+        self.timeout_ms = timeout_ms
         self.logger = setup_logger(__name__)
 
     async def execute(
         self,
-        task_name: str,
-        manual_name: str | None = None,
-        context: dict[str, Any] | None = None,
+        step: dict[str, Any],
+        context: Any = None,  # AgentContext
+        options: Any = None,  # AgentOptions
     ) -> ExecutionResult:
-        context = context or {}
-        steps = self.manual_manager.get_steps(task_name, manual_name)
-        step_results: list[dict[str, Any]] = []
-        steps_executed: list[str] = []
+        """Execute a single plan step.
 
-        if steps:
-            try:
-                for index, step in enumerate(steps, start=1):
-                    step_name = step.get("name") or f"step_{index}"
-                    result = await self._execute_step(step)
-                    steps_executed.append(step_name)
-                    step_results.append(
-                        {"name": step_name, "action": step.get("action"), "result": self._summarize(result)}
-                    )
+        Args:
+            step: {"type": "manual", "manual_name": "...", "args": {...}}
+               or {"type": "tool", "tool": "browser_xxx", "args": {...}}
+            context: AgentContext (for optional dry_run / confirm override)
+            options: AgentOptions (for dry_run / confirm flags)
+
+        Returns:
+            ExecutionResult with status and metadata.
+        """
+        step_type = step.get("type", "tool")
+        step_name = step.get("manual_name") or step.get("tool", "unknown")
+        self.logger.info(f"Executing step: {step_name} (type={step_type})")
+
+        try:
+            if step_type == "manual":
+                return await self._execute_manual(step, context, options)
+            elif step_type == "tool":
+                return await self._execute_tool(step, context, options)
+            else:
                 return ExecutionResult(
-                    task_name=task_name,
-                    success=True,
-                    used_manual=True,
-                    steps_executed=steps_executed,
-                    details={"step_results": step_results},
+                    status=StepStatus.FAILED,
+                    message=f"Unknown step type: {step_type}",
                 )
-            except Exception as exc:
-                self.logger.exception("Manual execution failed for task %s", task_name)
-                context["manual_error"] = str(exc)
+        except Exception as exc:
+            self.logger.error(f"Step '{step_name}' failed with exception: {exc}")
+            screenshot_path = await self._take_failure_screenshot(step_name)
+            return ExecutionResult(
+                status=StepStatus.FAILED,
+                message=str(exc),
+                screenshot_path=screenshot_path,
+            )
 
-        planner_result = self.planner.plan(task_name, context=context)
-        planned_steps = planner_result.get("steps") or []
-        if planned_steps:
-            try:
-                for index, step in enumerate(planned_steps, start=1):
-                    step_name = step.get("name") or f"planned_step_{index}"
-                    result = await self._execute_step(step)
-                    steps_executed.append(step_name)
-                    step_results.append(
-                        {"name": step_name, "action": step.get("action"), "result": self._summarize(result)}
-                    )
-                return ExecutionResult(
-                    task_name=task_name,
-                    success=True,
-                    used_manual=bool(steps),
-                    steps_executed=steps_executed,
-                    details={"planner": planner_result, "step_results": step_results},
-                )
-            except Exception as exc:
-                self.logger.exception("Planner execution failed for task %s", task_name)
-                context["planner_error"] = str(exc)
+    # ── internal dispatch ────────────────────────────────────────────────
 
-        fallback_details = {
-            "planner": planner_result,
-            "vision": self.vision_tool.analyze_screen(f"Fallback requested for task: {task_name}"),
-            "windows": self.windows_tool.get_ui_tree(),
-        }
-        error_message = (
-            "No executable manual/planner steps were available."
-            if not context.get("manual_error") and not context.get("planner_error")
-            else "Manual/planner execution failed; fallback tools are still stubs in phase 1."
+    async def _execute_manual(
+        self,
+        step: dict[str, Any],
+        context: Any,
+        options: Any,
+    ) -> ExecutionResult:
+        manual_name = step.get("manual_name", "")
+        if not manual_name:
+            return ExecutionResult(status=StepStatus.FAILED, message="Manual step missing manual_name")
+
+        args = step.get("args", {})
+        dry_run = step.get("dry_run", True)
+        if options is not None:
+            dry_run = getattr(options, "dry_run", dry_run)
+
+        # Inject confirm flags from options
+        if options is not None:
+            if getattr(options, "explicit_publish", False):
+                args.setdefault("explicit_publish", True)
+            if getattr(options, "confirm_comment", False):
+                args.setdefault("confirm_comment", True)
+            if getattr(options, "confirm_social", False):
+                args.setdefault("confirm_social", True)
+
+        # Inject user inputs
+        if context is not None and context.user_inputs:
+            # Use the most recent user input if the manual needs content
+            if "title" not in args and "body" not in args:
+                pass  # Don't auto-inject — manual args should be explicit
+            for ui in context.user_inputs:
+                if "title" in args and isinstance(args["title"], str) and not args["title"].strip():
+                    args["title"] = ui
+                    break
+
+        # Resolve manual path
+        manual_path = self.manual_manager.resolve_manual_path(manual_name)
+
+        # Build ManualRunConfig
+        config = ManualRunConfig(
+            timeout_ms=self.timeout_ms,
+            screenshot_dir=str(self.screenshot_dir),
+            step_log_path=str(self.step_logger.log_path) if self.step_logger.log_path else None,
         )
+
+        runner = ManualRunner(
+            browser=self.browser,
+            manual_manager=self.manual_manager,
+            step_logger=self.step_logger,
+            candidate_manager=self.candidate_manager,
+            config=config,
+        )
+
+        result = await runner.run(manual_name, args=args, dry_run=dry_run)
+
+        # Map ManualRunResult -> ExecutionResult
+        if result.needs_human:
+            return ExecutionResult(
+                status=StepStatus.BLOCKED,
+                message=result.resume_hint or "需要人工处理",
+                screenshot_path=Path(result.screenshot_path) if result.screenshot_path else None,
+                metadata=result.outputs,
+                selectors_used=result.selectors_used,
+            )
+
+        if not result.success:
+            return ExecutionResult(
+                status=StepStatus.FAILED,
+                message=result.error_message or f"Manual '{manual_name}' failed at step: {result.failed_step}",
+                metadata=result.outputs,
+                selectors_used=result.selectors_used,
+            )
+
         return ExecutionResult(
-            task_name=task_name,
-            success=False,
-            used_manual=bool(steps),
-            fallback_used=True,
-            steps_executed=steps_executed,
-            error_message=error_message,
-            details={**fallback_details, "context": context, "step_results": step_results},
+            status=StepStatus.OK,
+            metadata=result.outputs,
+            selectors_used=result.selectors_used,
         )
 
-    async def _execute_step(self, step: dict[str, Any]) -> Any:
-        action = step.get("action")
-        params = step.get("params") or {}
-        if not action:
-            raise ValueError(f"Step missing action: {step}")
-        if not isinstance(params, dict):
-            raise ValueError(f"Step params must be a mapping: {step}")
+    async def _execute_tool(
+        self,
+        step: dict[str, Any],
+        context: Any,
+        options: Any,
+    ) -> ExecutionResult:
+        tool_name = step.get("tool", "")
+        if not tool_name:
+            return ExecutionResult(status=StepStatus.FAILED, message="Tool step missing tool name")
 
-        if action == "wait":
-            await asyncio.sleep(float(params.get("seconds", 1)))
-            return {"status": "ok"}
+        args = step.get("args", {})
 
-        if action in self.BROWSER_ACTIONS:
-            browser = await self._ensure_browser()
-            method = getattr(browser, action)
-            return await method(**params)
+        await self.browser.start()
 
-        if action in self.WINDOWS_ACTIONS:
-            return getattr(self.windows_tool, action)(**params)
+        # Route to BrowserTool method
+        if tool_name == "browser_open_url":
+            url = args.get("url", "")
+            opened = await self.browser.open_page(url)
+            return ExecutionResult(
+                status=StepStatus.OK,
+                metadata={"url": opened},
+            )
 
-        if action in self.VISION_ACTIONS:
-            return getattr(self.vision_tool, action)(**params)
+        elif tool_name == "browser_observe":
+            snapshot = await self.browser.observe(
+                max_text_chars=args.get("max_text_chars", 1200),
+                max_elements=args.get("max_elements", 40),
+            )
+            return ExecutionResult(
+                status=StepStatus.OK,
+                metadata={"snapshot": snapshot},
+            )
 
-        raise ValueError(f"Unsupported action: {action}")
+        elif tool_name == "browser_click_text":
+            text = args.get("text", "")
+            exact = args.get("exact", False)
+            await self.browser.click_text(text, exact=exact)
+            return ExecutionResult(
+                status=StepStatus.OK,
+                metadata={"selector_used": f"get_by_text:{text}"},
+                selectors_used=[f"get_by_text:{text}"],
+            )
 
-    async def _ensure_browser(self) -> BrowserTool:
-        if self.browser_tool is None:
-            self.browser_tool = BrowserTool()
-        await self.browser_tool.start()
-        return self.browser_tool
+        elif tool_name == "browser_click_selector":
+            selector = args.get("selector", "")
+            await self.browser.click(selector)
+            return ExecutionResult(
+                status=StepStatus.OK,
+                metadata={"selector_used": selector},
+                selectors_used=[selector],
+            )
 
-    @staticmethod
-    def _summarize(value: Any) -> Any:
-        if inspect.isawaitable(value):
-            return "<awaitable>"
-        if value is None or isinstance(value, (str, int, float, bool, list, dict)):
-            return value
-        return repr(value)
+        elif tool_name == "browser_fill_selector":
+            selector = args.get("selector", "")
+            value = args.get("value", "")
+            await self.browser.fill(selector, value)
+            return ExecutionResult(
+                status=StepStatus.OK,
+                metadata={"selector_used": selector, "text_length": len(value)},
+                selectors_used=[selector],
+            )
 
+        elif tool_name == "browser_press":
+            key = args.get("key", "")
+            await self.browser.press(key)
+            return ExecutionResult(status=StepStatus.OK)
+
+        elif tool_name == "browser_wait_for_selector":
+            selector = args.get("selector", "")
+            await self.browser.wait_for(selector)
+            return ExecutionResult(
+                status=StepStatus.OK,
+                selectors_used=[selector],
+            )
+
+        elif tool_name == "browser_get_element_state":
+            selector = args.get("selector", "")
+            state = await self.browser.get_element_state(selector)
+            return ExecutionResult(
+                status=StepStatus.OK,
+                metadata={"element_state": state},
+            )
+
+        elif tool_name == "browser_screenshot":
+            path = args.get("path", str(self.screenshot_dir / f"step_{id(step)}.png"))
+            await self.browser.screenshot(path)
+            return ExecutionResult(
+                status=StepStatus.OK,
+                screenshot_path=Path(path),
+            )
+
+        elif tool_name == "browser_detect_blockers":
+            blockers = await self.browser.detect_blockers()
+            if blockers.get("needs_human"):
+                hint = blockers.get("resume_hint", "需要人工处理")
+                return ExecutionResult(
+                    status=StepStatus.BLOCKED,
+                    message=hint,
+                )
+            return ExecutionResult(status=StepStatus.OK)
+
+        else:
+            return ExecutionResult(
+                status=StepStatus.FAILED,
+                message=f"Unknown browser tool: {tool_name}",
+            )
+
+    # ── helpers ──────────────────────────────────────────────────────────
+
+    async def _take_failure_screenshot(self, step_name: str) -> Path | None:
+        try:
+            self.screenshot_dir.mkdir(parents=True, exist_ok=True)
+            import time
+            name = f"failure_{step_name}_{int(time.time())}.png"
+            path = self.screenshot_dir / name
+            return await self.browser.screenshot(str(path))
+        except Exception:
+            return None

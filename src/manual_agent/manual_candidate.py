@@ -128,6 +128,13 @@ class ManualCandidateManager:
             manual_selectors = manual.setdefault("selectors", {})
             for key, value in selectors.items():
                 manual_selectors[key] = value
+        elif operation == "create_manual":
+            manual_data = patch.get("manual_data")
+            if not isinstance(manual_data, dict):
+                raise ValueError("create_manual candidate requires proposed_patch.manual_data")
+            # Write as a brand-new manual file
+            target_manual = patch.get("manual_name") or candidate["target_manual"]
+            self.manual_manager.write_manual(target_manual, manual_data)
         else:
             raise ValueError(f"Unsupported manual candidate operation: {operation}")
 

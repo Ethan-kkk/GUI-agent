@@ -178,9 +178,7 @@ class ManualAgentTools:
 
     async def _browser_click_text(self, text: str, exact: bool = False) -> dict[str, Any]:
         await self.browser.start()
-        await self.browser.page.get_by_text(text, exact=exact).first.click(
-            timeout=self._interaction_timeout_ms()
-        )
+        await self.browser.click_text(text, exact=exact, timeout_ms=self._interaction_timeout_ms())
         return {"selector_used": f"get_by_text:{text}", "exact": exact}
 
     async def browser_click_selector(self, selector: str) -> dict[str, Any]:

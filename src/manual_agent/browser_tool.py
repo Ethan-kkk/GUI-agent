@@ -10,7 +10,7 @@ from manual_agent.human_checkpoint import detect_human_blocker
 @dataclass(slots=True)
 class BrowserToolConfig:
     headless: bool = False
-    user_data_dir: str | Path | None = ".browser-data/zhihu"
+    user_data_dir: str | Path | None = ".browser-data/manual-agent"
     slow_mo_ms: int = 50
     default_timeout_ms: int = 60000
     viewport: dict[str, int] | None = None
@@ -83,6 +83,13 @@ class BrowserTool:
     async def click(self, selector: str, timeout_ms: int | None = None) -> None:
         page = self._ensure_page()
         await page.locator(selector).first.click(timeout=timeout_ms or self.config.default_timeout_ms)
+
+    async def click_text(self, text: str, exact: bool = False, timeout_ms: int | None = None) -> None:
+        """Click the first visible element matching the given text."""
+        page = self._ensure_page()
+        await page.get_by_text(text, exact=exact).first.click(
+            timeout=timeout_ms or self.config.default_timeout_ms
+        )
 
     async def fill(self, selector: str, text: str, timeout_ms: int | None = None) -> None:
         page = self._ensure_page()

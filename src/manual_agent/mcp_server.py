@@ -1,3 +1,16 @@
+"""MCP Server — optional access point for external agents.
+
+⚠️  This is NOT the primary entry point for the Manual-Augmented Browser Agent.
+    The main entry is agent.py (Agent.run(task) → natural-language → result).
+
+    Use this MCP server when you want an external agent (OpenCode, Hermes, etc.)
+    to call individual tools (manual_run, browser_observe, etc.) directly.
+
+Start:
+    python -m manual_agent.mcp_server                    # stdio
+    python -m manual_agent.mcp_server --transport streamable-http  # HTTP
+"""
+
 from __future__ import annotations
 
 import argparse

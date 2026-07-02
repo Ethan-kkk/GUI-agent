@@ -1,0 +1,88 @@
+task_name: github_create_repo
+description: 在 GitHub 创建一个新的公开仓库。适用于页面稳定、流程固定的简单场景。
+version: 1
+args_schema:
+  repo_name:
+    type: string
+    required: true
+    description: 仓库名称
+  description:
+    type: string
+    required: false
+    description: 仓库描述
+  private:
+    type: boolean
+    required: false
+    description: 是否创建私有仓库，默认 false（公开）
+defaults:
+  private: false
+selectors:
+  new_button:
+    primary: a[href="/new"]
+    fallback:
+    - button:has-text("New")
+    - '[role="button"]:has-text("New")'
+    - a:has-text("New repository")
+  repo_name_input:
+    primary: input[name="repository[name]"]
+    fallback:
+    - input[aria-label*="Repository name"]
+    - input[placeholder*="Repository name"]
+  description_input:
+    primary: input[name="repository[description]"]
+    fallback:
+    - textarea[name="repository[description]"]
+    - input[aria-label*="Description"]
+  create_button:
+    primary: button[type="submit"]:has-text("Create repository")
+    fallback:
+    - button:has-text("Create repository")
+    - '[role="button"]:has-text("Create")'
+success_rules:
+  repo_created:
+    - url_contains: github.com
+    - url_not_contains: /new
+steps:
+- name: open_github_new
+  tool: browser_open_url
+  args:
+    url_template: https://github.com/new
+  success_conditions:
+  - url_contains: github.com
+  failure_handlers:
+  - screenshot
+- name: detect_new_button
+  tool: browser_wait_for_selector
+  selector_key: repo_name_input
+  success_conditions:
+  - selector_visible: repo_name_input
+  failure_handlers:
+  - screenshot
+- name: fill_repo_name
+  tool: browser_fill_selector
+  selector_key: repo_name_input
+  value_template: "{repo_name}"
+  success_conditions:
+  - selector_visible: repo_name_input
+  failure_handlers:
+  - screenshot
+- name: fill_description
+  tool: browser_fill_selector
+  selector_key: description_input
+  value_template: "{description}"
+  skip_if_missing_arg: description
+  success_conditions:
+  - selector_visible: description_input
+  failure_handlers:
+  - screenshot
+- name: create_repository
+  tool: browser_click_selector
+  selector_key: create_button
+  post_click_wait_ms: 3000
+  safety:
+    skip_when_dry_run: true
+    confirm_arg: confirm_create
+  success_conditions:
+  - url_not_contains: /new
+  failure_handlers:
+  - screenshot
