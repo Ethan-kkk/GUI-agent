@@ -238,16 +238,17 @@ class Executor:
             selector = args.get("selector", "")
             # If the selector targets a link, prefer direct URL navigation
             # to avoid click interception by overlays on search pages
-            if 'href' in selector or selector.startswith('a['):
+            if selector.startswith('a['):
                 try:
                     page = self.browser._ensure_page()
-                    loc = page.locator(selector).first
+                    # Remove :first pseudo-class since locator already uses .first
+                    clean_sel = selector.replace(':first', '').strip()
+                    loc = page.locator(clean_sel).first
                     href = await loc.get_attribute('href')
                     if href:
                         if href.startswith('//'):
                             href = 'https:' + href
                         elif href.startswith('/'):
-                            # Relative link — resolve against current page URL
                             from urllib.parse import urljoin
                             href = urljoin(page.url, href)
                         if href.startswith('http'):
