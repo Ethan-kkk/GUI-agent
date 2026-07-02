@@ -107,6 +107,9 @@ class Executor:
     ) -> dict[str, Any]:
         """Execute ONE ReAct action and return a result dict for the trace.
 
+        For tool and manual actions, automatically observes the page afterward
+        so the planner always has fresh page state information.
+
         Returns:
             {status: "ok"|"blocked"|"needs_input"|"failed",
              error: str, snapshot: {...}|None, metadata: {...}}
@@ -119,10 +122,19 @@ class Executor:
                 return {"status": "ok", "snapshot": snap}
 
             if atype == "tool":
-                # Reuse the legacy tool dispatch by converting action → step
                 step = {"type": "tool", "tool": action.tool, "args": action.args}
                 result = await self.execute(step, None, options)
-                return self._result_to_trace(result)
+                trace = self._result_to_trace(result)
+                # Auto-observe after side-effect tools so planner sees fresh state
+                if action.tool in ("browser_open_url", "browser_click_selector",
+                                   "browser_click_text", "browser_press",
+                                   "browser_fill_selector"):
+                    try:
+                        snap = await self.browser.observe(max_text_chars=1200, max_elements=60)
+                        trace["snapshot"] = snap
+                    except Exception:
+                        pass  # observe failed — still return the action result
+                return trace
 
             if atype == "manual":
                 step = {
@@ -132,7 +144,14 @@ class Executor:
                     "dry_run": action.dry_run,
                 }
                 result = await self.execute(step, None, options)
-                return self._result_to_trace(result)
+                trace = self._result_to_trace(result)
+                # Auto-observe after manual so planner can verify result
+                try:
+                    snap = await self.browser.observe(max_text_chars=1200, max_elements=60)
+                    trace["snapshot"] = snap
+                except Exception:
+                    pass
+                return trace
 
             if atype == "done":
                 return {"status": "ok", "done": True}
