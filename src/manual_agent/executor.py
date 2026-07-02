@@ -238,19 +238,25 @@ class Executor:
             selector = args.get("selector", "")
             # If the selector targets a link, prefer direct URL navigation
             # to avoid click interception by overlays on search pages
-            if 'href' in selector or '/p/' in selector or selector.startswith('a['):
+            if 'href' in selector or selector.startswith('a['):
                 try:
                     page = self.browser._ensure_page()
                     loc = page.locator(selector).first
                     href = await loc.get_attribute('href')
-                    if href and (href.startswith('//') or href.startswith('http')):
-                        full_url = 'https:' + href if href.startswith('//') else href
-                        await self.browser.open_page(full_url)
-                        return ExecutionResult(
-                            status=StepStatus.OK,
-                            metadata={"selector_used": selector, "navigated_to": full_url},
-                            selectors_used=[selector],
-                        )
+                    if href:
+                        if href.startswith('//'):
+                            href = 'https:' + href
+                        elif href.startswith('/'):
+                            # Relative link — resolve against current page URL
+                            from urllib.parse import urljoin
+                            href = urljoin(page.url, href)
+                        if href.startswith('http'):
+                            await self.browser.open_page(href)
+                            return ExecutionResult(
+                                status=StepStatus.OK,
+                                metadata={"selector_used": selector, "navigated_to": href},
+                                selectors_used=[selector],
+                            )
                 except Exception:
                     pass  # Fall back to click
             await self.browser.click(selector)
