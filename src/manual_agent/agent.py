@@ -486,6 +486,7 @@ class Agent:
         if not data or data.get("skip"):
             return None
         return data
+
     # ── helpers ──────────────────────────────────────────────────────────
 
     def _build_manual_catalog(self) -> list[dict[str, Any]]:
