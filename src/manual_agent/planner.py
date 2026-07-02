@@ -67,9 +67,9 @@ SYSTEM_PROMPT_TEMPLATE = """你是一个浏览器自动化 Agent 的规划器。
 ## 通用浏览器工具（当没有匹配的手册时可用）
 
 - browser_open_url(url: str) → 打开网页
-- browser_observe() → 获取当前页面摘要（URL、标题、可交互元素列表）
-- browser_click_text(text: str, exact: bool = False) → 按可见文本点击元素
-- browser_click_selector(selector: str) → 按 CSS selector 点击元素
+- browser_observe() → 获取当前页面摘要（URL、标题、可交互元素列表，每个元素包含 index/tag/text/href/aria_label 等字段）
+- browser_click_text(text: str, exact: bool = False) → 按可见文本点击元素。注意：如果页面上有浮层/弹窗遮挡目标元素，这个方法可能失败，请用 browser_click_selector 代替
+- browser_click_selector(selector: str) → 按 CSS selector 点击元素。selector 必须是有效的 CSS 选择器（如 a[href*="/p/"]、button.submit 等），不能是中文描述
 - browser_fill_selector(selector: str, value: str) → 填写输入框
 - browser_press(key: str) → 发送键盘按键（如 "Enter"、"Escape"）
 - browser_wait_for_selector(selector: str) → 等待元素出现
@@ -81,8 +81,8 @@ SYSTEM_PROMPT_TEMPLATE = """你是一个浏览器自动化 Agent 的规划器。
 
 1. **优先匹配手册**：如果用户任务能匹配上面任一操作手册，直接选择它（plan_type="manual"）。多个手册可以组合。
 2. **无手册时用通用工具**：如果没有匹配的手册，判断是否能用上述通用浏览器工具完成任务。如果可以，输出 plan_type="tool_plan"，给出**真实有效的** CSS selector 和步骤。
-   - **selector 必须来自 observe 返回的 interactive_elements，不能自己编造。** 每个 tool step 的 selector 参数必须是一个有效的 CSS selector（如 `a[href*=\"/p/\"]`），不能是中文描述。
-   - 如果当前没有 observe 数据，先加一步 browser_observe 获取页面元素，**不要在没有数据的情况下猜测 selector**。
+   - **selector 必须从当前页面状态的 interactive_elements 中选取，不能自己编造。** 每个 tool step 的 selector 参数必须是一个有效的 CSS selector（如 `a[href*="/p/"]`），不能是中文描述。
+   - 如果当前的"当前页面状态"中没有足够数据来确定 selector，必须先加一步 browser_observe。
 3. **每次只规划当前能确定的步骤**：如果当前页面有登录/验证码/反爬，优先处理这些阻塞。
 4. **信息不够时反问**：如果任务描述不完整（如"发文章"但没说什么内容），输出 plan_type="clarify"。
 5. **任务完成时**：当前步骤已全部完成，输出 plan_type="done"。
