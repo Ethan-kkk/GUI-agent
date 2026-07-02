@@ -76,7 +76,7 @@ Examples:
 
     agent = Agent(options)
     try:
-        mode_desc = 'dry-run (只读)' if args.dry_run else '正式执行'
+        mode_desc = 'dry-run (只读)' if dry_run else '正式执行'
         if args.no_manual:
             mode_desc += ' | 纯 ReAct（无手册）'
         print(f"\n任务: {task}")

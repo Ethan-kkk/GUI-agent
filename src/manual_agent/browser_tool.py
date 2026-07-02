@@ -82,14 +82,43 @@ class BrowserTool:
 
     async def click(self, selector: str, timeout_ms: int | None = None) -> None:
         page = self._ensure_page()
+        n_pages = len(self.context.pages)
+        before_url = page.url
         await page.locator(selector).first.click(timeout=timeout_ms or self.config.default_timeout_ms)
+        await self._maybe_switch_to_new_tab(n_pages, before_url)
 
     async def click_text(self, text: str, exact: bool = False, timeout_ms: int | None = None) -> None:
         """Click the first visible element matching the given text."""
         page = self._ensure_page()
+        n_pages = len(self.context.pages)
+        before_url = page.url
         await page.get_by_text(text, exact=exact).first.click(
             timeout=timeout_ms or self.config.default_timeout_ms
         )
+        await self._maybe_switch_to_new_tab(n_pages, before_url)
+
+    async def _maybe_switch_to_new_tab(self, n_pages_before: int, url_before: str) -> None:
+        """If the click opened a new tab (target=_blank), switch to it.
+
+        This is generic behavior — many sites (search engines, feeds) open links
+        in new tabs. Without this, the agent stays on the old page and thinks
+        the click did nothing.
+        """
+        import asyncio
+        # Wait briefly for a new tab to appear (some sites open tabs async)
+        for _ in range(6):
+            if len(self.context.pages) > n_pages_before:
+                break
+            await asyncio.sleep(0.1)
+        else:
+            return  # no new tab
+
+        # Find the new page that navigated away
+        for p in self.context.pages:
+            if p.url != url_before and p.url != "about:blank":
+                self.page = p
+                await p.wait_for_load_state("domcontentloaded", timeout=5000)
+                return
 
     async def fill(self, selector: str, text: str, timeout_ms: int | None = None) -> None:
         page = self._ensure_page()
@@ -233,7 +262,7 @@ class BrowserTool:
                   placeholder: element.getAttribute("placeholder"),
                   title: element.getAttribute("title"),
                   disabled: Boolean(element.disabled || element.getAttribute("aria-disabled") === "true"),
-                  href: element.href || element.getAttribute("href"),
+                  href: element.getAttribute("href") || element.href || "",
                   visible: rect.width > 0 && rect.height > 0,
                 };
               };

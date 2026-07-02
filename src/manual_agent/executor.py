@@ -118,7 +118,7 @@ class Executor:
         try:
             if atype == "observe":
                 await self.browser.start()
-                snap = await self.browser.observe(max_text_chars=1200, max_elements=60)
+                snap = await self.browser.observe(max_text_chars=1200, max_elements=80)
                 return {"status": "ok", "snapshot": snap}
 
             if atype == "tool":
@@ -145,7 +145,7 @@ class Executor:
                     import asyncio
                     await asyncio.sleep(0.3)  # let animations/transitions settle
                     try:
-                        snap = await self.browser.observe(max_text_chars=1200, max_elements=60)
+                        snap = await self.browser.observe(max_text_chars=1200, max_elements=80)
                         trace["snapshot"] = snap
                     except Exception:
                         pass  # observe failed — still return the action result
@@ -164,7 +164,7 @@ class Executor:
                 import asyncio
                 await asyncio.sleep(0.3)
                 try:
-                    snap = await self.browser.observe(max_text_chars=1200, max_elements=60)
+                    snap = await self.browser.observe(max_text_chars=1200, max_elements=80)
                     trace["snapshot"] = snap
                 except Exception:
                     pass
