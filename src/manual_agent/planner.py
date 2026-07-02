@@ -108,6 +108,7 @@ SYSTEM_PROMPT = """你是一个浏览器自动化 Agent 的大脑，采用 ReAct
 - **手册失败就降级**：如果用了手册但没成功（系统会告诉你失败原因），改用通用工具自己观察完成。
 - **完成就 done**：目标达成了，输出 action_type="done"。
 - **信息不够就 clarify**：任务描述不足以行动（比如让发文章但没给内容），输出 action_type="clarify" 并附上要问用户的问题。
+- **dry_run 模式**：如果行动结果返回 status="dry_run_skipped"，说明系统在只读模式下跳过了有副作用的操作。此时不要输出 done——操作并没有真正执行。你应该告知用户实际操作需要在非 dry_run 模式下运行。
 
 ## 当前用户任务
 
@@ -289,9 +290,9 @@ class Planner:
             lines.append(f"[{i}] {desc} — 状态: {status}")
             if reason:
                 lines.append(f"    动机: {reason}")
-            err = result.get("error", "")
+            err = result.get("error", "") or result.get("message", "")
             if err:
-                lines.append(f"    错误: {err[:120]}")
+                lines.append(f"    备注: {err[:120]}")
             # If this action produced an observe snapshot, summarize it inline
             snap = result.get("snapshot")
             if snap:

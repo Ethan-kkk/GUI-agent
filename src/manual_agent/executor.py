@@ -122,6 +122,19 @@ class Executor:
                 return {"status": "ok", "snapshot": snap}
 
             if atype == "tool":
+                # In dry_run mode, skip tools that have side effects
+                SIDE_EFFECT_TOOLS = {"browser_click_selector", "browser_click_text",
+                                     "browser_fill_selector", "browser_press"}
+                is_dry = getattr(options, "dry_run", False) if options else False
+                if is_dry and action.tool in SIDE_EFFECT_TOOLS:
+                    self.logger.info(f"dry_run: would execute {action.tool} args={action.args}")
+                    return {
+                        "status": "dry_run_skipped",
+                        "tool": action.tool,
+                        "args": action.args,
+                        "message": f"[dry_run] 跳过有副作用的工具 {action.tool}",
+                    }
+
                 step = {"type": "tool", "tool": action.tool, "args": action.args}
                 result = await self.execute(step, None, options)
                 trace = self._result_to_trace(result)
@@ -175,6 +188,15 @@ class Executor:
 
     def _result_to_trace(self, result: ExecutionResult) -> dict[str, Any]:
         """Convert ExecutionResult (legacy) into a trace dict for ReAct."""
+        # If the manual had dry_run steps that were skipped, surface that clearly
+        meta = result.metadata if isinstance(result.metadata, dict) else {}
+        if meta.get("_dry_run") and meta.get("_skipped_steps"):
+            return {
+                "status": "dry_run_skipped",
+                "message": f"[dry_run] 以下步骤被跳过: {', '.join(meta['_skipped_steps'])}",
+                "metadata": result.metadata,
+            }
+
         status_map = {
             StepStatus.OK: "ok",
             StepStatus.BLOCKED: "blocked",
@@ -267,9 +289,15 @@ class Executor:
                 selectors_used=result.selectors_used,
             )
 
+        # Include dry_run info in metadata so _result_to_trace can detect it
+        out_meta = dict(result.outputs)
+        if result.dry_run and result.skipped_steps:
+            out_meta["_dry_run"] = True
+            out_meta["_skipped_steps"] = result.skipped_steps
+
         return ExecutionResult(
             status=StepStatus.OK,
-            metadata=result.outputs,
+            metadata=out_meta,
             selectors_used=result.selectors_used,
         )
 
