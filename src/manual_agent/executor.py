@@ -68,6 +68,7 @@ class Executor:
         self.screenshot_dir = screenshot_dir or Path("logs/screenshots")
         self.timeout_ms = timeout_ms
         self.logger = setup_logger(__name__)
+        self._last_page_url: str | None = None
 
     async def execute(
         self,
@@ -207,6 +208,7 @@ class Executor:
         if tool_name == "browser_open_url":
             url = args.get("url", "")
             opened = await self.browser.open_page(url)
+            self._last_page_url = opened
             return ExecutionResult(
                 status=StepStatus.OK,
                 metadata={"url": opened},
@@ -234,6 +236,23 @@ class Executor:
 
         elif tool_name == "browser_click_selector":
             selector = args.get("selector", "")
+            # If the selector targets a link, prefer direct URL navigation
+            # to avoid click interception by overlays on search pages
+            if 'href' in selector or '/p/' in selector or selector.startswith('a['):
+                try:
+                    page = self.browser._ensure_page()
+                    loc = page.locator(selector).first
+                    href = await loc.get_attribute('href')
+                    if href and (href.startswith('//') or href.startswith('http')):
+                        full_url = 'https:' + href if href.startswith('//') else href
+                        await self.browser.open_page(full_url)
+                        return ExecutionResult(
+                            status=StepStatus.OK,
+                            metadata={"selector_used": selector, "navigated_to": full_url},
+                            selectors_used=[selector],
+                        )
+                except Exception:
+                    pass  # Fall back to click
             await self.browser.click(selector)
             return ExecutionResult(
                 status=StepStatus.OK,

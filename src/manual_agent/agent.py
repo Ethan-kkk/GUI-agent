@@ -315,7 +315,7 @@ class Agent:
 
             # ── 4. Post-execution ────────────────────────────────────────
             if plan_success:
-                # All steps succeeded — maybe create a candidate for new knowledge
+                # All steps succeeded
                 if plan.plan_type == "tool_plan":
                     try:
                         c = await self._create_plan_candidate(plan, ctx)
@@ -324,14 +324,20 @@ class Agent:
                     except Exception as exc:
                         self.logger.warning(f"Failed to create candidate: {exc}")
 
-                # Check if we should continue or stop
-                # A plan with only a partial step set (e.g., just search but task also asked for actions)
-                # should loop back to planner instead of stopping.
-                if plan.plan_type == "tool_plan":
-                    # LLM generated plan — success means task complete for now, but we could loop
-                    # In practice, tool_plans should be one-shot; the task may need more.
-                    # Let planner decide next round.
-                    pass  # fall through to continuation check below
+                # Let Planner decide whether to continue
+                pass
+
+            # Check for stuck loop: if the same manual was re-planned and re-executed
+            # without making progress, stop.
+            if not plan_success and ctx.round >= 2:
+                last_errs = [e for e in ctx.errors if e.get('round') == ctx.round]
+                prev_errs = [e for e in ctx.errors if e.get('round') == ctx.round - 1]
+                if last_errs and prev_errs:
+                    last_msg = last_errs[-1].get('error', '')
+                    prev_msg = prev_errs[-1].get('error', '')
+                    if last_msg == prev_msg:
+                        self.logger.info("Detected repeated error — stopping loop.")
+                        break
 
             # Always continue to next round (unless max_rounds reached).
             # Planner will output plan_type="done" when truly finished,
