@@ -1,0 +1,62 @@
+task_name: zhihu_upvote
+description: 在知乎文章页赞同/取消赞同。通过 aria-label 判断当前状态，幂等执行。
+args_schema:
+  desired_state:
+    type: string
+    required: false
+    description: "目标状态：upvote_active（赞同）或 upvote_inactive（取消），默认 upvote_active"
+defaults:
+  desired_state: upvote_active
+selectors:
+  upvote_button:
+    primary: button[aria-label*="赞同"]
+    fallback:
+    - button:has-text("赞同")
+    - '[role="button"]:has-text("赞同")'
+states:
+  upvote_active:
+    selector_key: upvote_button
+    any:
+    - attribute_equals:
+        name: aria-pressed
+        value: "true"
+    - attribute_contains:
+        name: aria-label
+        value: 已赞同
+    - text_contains: 已赞同
+    - class_contains: is-active
+  upvote_inactive:
+    selector_key: upvote_button
+    any:
+    - attribute_equals:
+        name: aria-pressed
+        value: "false"
+    - all:
+      - attribute_contains:
+          name: aria-label
+          value: 赞同
+      - text_not_contains: 已赞同
+    - all:
+      - text_contains: 赞同
+      - text_not_contains: 已赞同
+steps:
+- name: detect_upvote_button
+  tool: browser_wait_for_selector
+  selector_key: upvote_button
+  success_conditions:
+  - selector_visible: upvote_button
+  failure_handlers:
+  - screenshot
+- name: upvote_article
+  tool: browser_ensure_element_state
+  selector_key: upvote_button
+  desired_state: "{desired_state}"
+  corrective_action: click
+  post_action_wait_ms: 1000
+  safety:
+    skip_when_dry_run: true
+    confirm_arg: confirm_social
+  success_conditions:
+  - state_is: "{desired_state}"
+  failure_handlers:
+  - screenshot

@@ -1,0 +1,63 @@
+task_name: zhihu_like
+description: 在知乎文章页点赞/取消点赞（喜欢）。通过 aria-label 判断当前状态，幂等执行。
+args_schema:
+  desired_state:
+    type: string
+    required: false
+    description: "目标状态：like_active（点赞）或 like_inactive（取消），默认 like_active"
+defaults:
+  desired_state: like_active
+selectors:
+  like_button:
+    primary: button[aria-label*="喜欢"]
+    fallback:
+    - button:has-text("喜欢")
+    - '[role="button"]:has-text("喜欢")'
+    - button[aria-label*="点赞"]
+states:
+  like_active:
+    selector_key: like_button
+    any:
+    - attribute_equals:
+        name: aria-pressed
+        value: "true"
+    - attribute_contains:
+        name: aria-label
+        value: 已喜欢
+    - text_contains: 已喜欢
+    - class_contains: is-active
+  like_inactive:
+    selector_key: like_button
+    any:
+    - attribute_equals:
+        name: aria-pressed
+        value: "false"
+    - all:
+      - attribute_contains:
+          name: aria-label
+          value: 喜欢
+      - text_not_contains: 已喜欢
+    - all:
+      - text_contains: 喜欢
+      - text_not_contains: 已喜欢
+steps:
+- name: detect_like_button
+  tool: browser_wait_for_selector
+  selector_key: like_button
+  success_conditions:
+  - selector_visible: like_button
+  failure_handlers:
+  - screenshot
+- name: like_article
+  tool: browser_ensure_element_state
+  selector_key: like_button
+  desired_state: "{desired_state}"
+  corrective_action: click
+  post_action_wait_ms: 1000
+  safety:
+    skip_when_dry_run: true
+    confirm_arg: confirm_social
+  success_conditions:
+  - state_is: "{desired_state}"
+  failure_handlers:
+  - screenshot

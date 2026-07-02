@@ -1,0 +1,62 @@
+task_name: zhihu_favorite
+description: 在知乎文章页收藏/取消收藏文章。通过 aria-label 判断当前状态，幂等执行。
+args_schema:
+  desired_state:
+    type: string
+    required: false
+    description: "目标状态：favorite_active（收藏）或 favorite_inactive（取消收藏），默认 favorite_active"
+defaults:
+  desired_state: favorite_active
+selectors:
+  favorite_button:
+    primary: button[aria-label*="收藏"]
+    fallback:
+    - button:has-text("收藏")
+    - '[role="button"]:has-text("收藏")'
+states:
+  favorite_active:
+    selector_key: favorite_button
+    any:
+    - attribute_equals:
+        name: aria-pressed
+        value: "true"
+    - attribute_contains:
+        name: aria-label
+        value: 已收藏
+    - text_contains: 已收藏
+    - class_contains: is-active
+  favorite_inactive:
+    selector_key: favorite_button
+    any:
+    - attribute_equals:
+        name: aria-pressed
+        value: "false"
+    - all:
+      - attribute_contains:
+          name: aria-label
+          value: 收藏
+      - text_not_contains: 已收藏
+    - all:
+      - text_contains: 收藏
+      - text_not_contains: 已收藏
+steps:
+- name: detect_favorite_button
+  tool: browser_wait_for_selector
+  selector_key: favorite_button
+  success_conditions:
+  - selector_visible: favorite_button
+  failure_handlers:
+  - screenshot
+- name: favorite_article
+  tool: browser_ensure_element_state
+  selector_key: favorite_button
+  desired_state: "{desired_state}"
+  corrective_action: click
+  post_action_wait_ms: 1000
+  safety:
+    skip_when_dry_run: true
+    confirm_arg: confirm_social
+  success_conditions:
+  - state_is: "{desired_state}"
+  failure_handlers:
+  - screenshot

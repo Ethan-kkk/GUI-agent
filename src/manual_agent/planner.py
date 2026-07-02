@@ -74,7 +74,14 @@ SYSTEM_PROMPT = """你是一个浏览器自动化 Agent 的大脑，采用 ReAct
 ## 你拥有的能力
 
 ### 1. 操作手册（手册是别人沉淀好的经验，能用就用，省时省 token）
-下面列出所有可用手册。如果用户任务能对应到某个手册，优先用它（action_type="manual"）。
+下面列出所有可用手册。每个手册对应**一个用户意图**（如搜索、收藏、点赞、发布）。
+
+**复合任务要拆解**：用户说"搜索xxx并收藏第一篇文章"，这是两个意图：
+1. 搜索 → 匹配 zhihu/search 手册
+2. 收藏 → 匹配 zhihu/favorite 手册
+每轮只执行一个手册（或一个工具），上一步完成后再执行下一个。
+
+**匹配规则**：手册的 id 和 description 描述了它做什么。任务中包含的动作词（搜索/收藏/点赞/评论/发布）→ 找 description 中有对应关键词的手册。如果任务描述不足以匹配手册（比如不知道当前页面有没有收藏按钮），先 observe 再决定。
 
 {manual_catalog}
 
@@ -142,9 +149,14 @@ SYSTEM_PROMPT = """你是一个浏览器自动化 Agent 的大脑，采用 ReAct
 {{"action_type": "tool", "reasoning": "观察到收藏按钮 aria-label 是收藏，点击它", "tool": "browser_click_selector", "args": {{"selector": "button[aria-label*='收藏']"}}}}
 ```
 
-执行手册：
+执行手册（单一意图，如搜索）：
 ```json
-{{"action_type": "manual", "reasoning": "任务匹配到搜索手册", "manual_name": "zhihu/search", "manual_args": {{"keyword": "AI Agent"}}, "dry_run": true}}
+{{"action_type": "manual", "reasoning": "任务的第一步是搜索，匹配到搜索手册", "manual_name": "zhihu/search", "manual_args": {{"keyword": "AI Agent"}}, "dry_run": true}}
+```
+
+执行手册（单一意图，如收藏——在文章页观察到收藏按钮后使用）：
+```json
+{{"action_type": "manual", "reasoning": "已在文章页，观察到收藏按钮，使用收藏手册执行", "manual_name": "zhihu/favorite", "manual_args": {{"desired_state": "favorite_active"}}, "dry_run": true}}
 ```
 
 需要问用户：

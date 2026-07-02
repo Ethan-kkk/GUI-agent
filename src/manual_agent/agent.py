@@ -327,7 +327,7 @@ class Agent:
         candidates: list[str] = []
         if task_done and self.options.no_manual is False:
             try:
-                c = self._maybe_create_candidate(task, ctx)
+                c = await self._maybe_create_candidate(task, ctx)
                 if c:
                     candidates.append(c.candidate_id)
                     self.logger.info(f"Candidate created: {c.candidate_id}")
@@ -383,7 +383,7 @@ class Agent:
         errs = [e.get("error", "") for e in ctx.errors[-3:]]
         return len(errs) == 3 and errs[0] and errs[0] == errs[1] == errs[2]
 
-    def _maybe_create_candidate(self, task: str, ctx: AgentContext):
+    async def _maybe_create_candidate(self, task: str, ctx: AgentContext):
         """If the ReAct run used tool actions (not just manuals), propose a new manual.
 
         Lets the LLM decide granularity: which sub-sequences are reusable units.
@@ -398,7 +398,7 @@ class Agent:
         # Ask planner to distill the tool sequence into reusable manual units
         # (this is a separate, lighter LLM call — reuse the same planner instance)
         try:
-            manual_data = self._distill_manual_from_trace(task, ctx, tool_actions)
+            manual_data = await self._distill_manual_from_trace(task, ctx, tool_actions)
         except Exception as exc:
             self.logger.warning(f"Distill failed: {exc}")
             return None
@@ -418,13 +418,12 @@ class Agent:
             fingerprint=f"distill:{manual_data.get('name','auto')}:{task[:40]}",
         )
 
-    def _distill_manual_from_trace(self, task: str, ctx: AgentContext,
+    async def _distill_manual_from_trace(self, task: str, ctx: AgentContext,
                                    tool_actions: list[dict[str, Any]]) -> dict[str, Any] | None:
         """Ask the LLM to extract a reusable manual from the successful tool sequence.
 
         The LLM decides granularity — what's a reusable unit vs task-specific chaff.
         """
-        import asyncio
         # Build a compact description of the tool sequence
         seq_lines = []
         for i, t in enumerate(tool_actions, 1):
@@ -445,12 +444,12 @@ class Agent:
 输出 JSON：
 {{"name": "site/action 形式的 id（如 zhihu/favorite_article）",
   "description": "这个手册干什么用，一句话",
-  "args_schema": {{参数名: {{"type": "string", "required": true/false, "description": "..."}}}},
+  "args_schema": {{"参数名": {{"type": "string", "required": true/false, "description": "..."}}}},
   "steps": [{{"name": "step名", "tool": "browser_xxx", "args": {{...}}}}]}}
 
 只输出 JSON，不要其他文字。如果这段操作没有可复用价值，输出 {{"skip": true}}。"""
 
-        async def _distill():
+        try:
             raw = await self.planner._call_llm("你是一个操作手册沉淀助手。", prompt)
             import json as _json, re
             text = raw.strip()
@@ -460,34 +459,19 @@ class Agent:
                     text = text.rstrip()[:-3]
             text = re.sub(r',\s*([}\]])', r'\1', text)
             try:
-                return _json.loads(text)
+                data = _json.loads(text)
             except _json.JSONDecodeError:
                 s, e = text.find("{"), text.rfind("}")
                 if s >= 0 and e > s:
-                    return _json.loads(text[s:e+1])
+                    data = _json.loads(text[s:e+1])
+                else:
+                    return None
+            if not data or data.get("skip"):
                 return None
-
-        try:
-            data = asyncio.get_event_loop().run_until_complete(_distill()) if False else None
-        except Exception:
-            data = None
-
-        # Run the distill call properly (sync wrapper is awkward; do it inline)
-        import asyncio as _aio
-        try:
-            loop = _aio.get_event_loop()
-            if loop.is_running():
-                # We're already in async context — can't run_until_complete.
-                # Fall back to creating a task and awaiting via a thread.
-                # Simpler: just skip distillation in this version.
-                return None
-            data = loop.run_until_complete(_distill())
-        except Exception:
+            return data
+        except Exception as exc:
+            self.logger.warning(f"Distill LLM call failed: {exc}")
             return None
-
-        if not data or data.get("skip"):
-            return None
-        return data
 
     # ── helpers ──────────────────────────────────────────────────────────
 

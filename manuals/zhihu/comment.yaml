@@ -1,0 +1,66 @@
+task_name: zhihu_comment
+description: 在知乎文章页发表评论。需要提供评论内容，且必须通过 --confirm-comment 确认。
+args_schema:
+  comment_text:
+    type: string
+    required: true
+    description: 评论内容
+  confirm_comment:
+    type: boolean
+    required: false
+    description: 确认发表评论（CLI 传 --confirm-comment）
+selectors:
+  comment_entry:
+    primary: button:has-text("评论")
+    fallback:
+    - '[role="button"]:has-text("评论")'
+    - text=添加评论
+    - text=写下你的评论
+  comment_editor:
+    primary: .Modal-content .public-DraftEditor-content[contenteditable="true"]
+    fallback:
+    - .Modal-content [contenteditable="true"][role="textbox"]
+    - .Modal-content [contenteditable="true"]
+    - textarea[placeholder*="评论"]
+    - input[placeholder*="评论"]
+  comment_submit:
+    primary: .Modal-content button:has-text("发布")
+    fallback:
+    - button:has-text("发布评论")
+    - button:has-text("发表评论")
+    - '[role="button"]:has-text("发布")'
+safety:
+  comment_requires: confirm_comment
+steps:
+- name: detect_comment_entry
+  tool: browser_wait_for_selector
+  selector_key: comment_entry
+  success_conditions:
+  - selector_visible: comment_entry
+  failure_handlers:
+  - screenshot
+- name: open_comment_editor
+  tool: browser_click_selector
+  selector_key: comment_entry
+  safety:
+    skip_when_dry_run: true
+    confirm_arg: confirm_comment
+  failure_handlers:
+  - screenshot
+- name: fill_comment
+  tool: browser_fill_selector
+  selector_key: comment_editor
+  value_template: "{comment_text}"
+  safety:
+    skip_when_dry_run: true
+    confirm_arg: confirm_comment
+  failure_handlers:
+  - screenshot
+- name: submit_comment
+  tool: browser_click_selector
+  selector_key: comment_submit
+  safety:
+    skip_when_dry_run: true
+    confirm_arg: confirm_comment
+  failure_handlers:
+  - screenshot

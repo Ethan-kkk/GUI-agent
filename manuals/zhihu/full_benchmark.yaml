@@ -43,14 +43,40 @@ steps:
     url_template: "{target_url}"
   failure_handlers:
   - screenshot
-- name: article_actions_manual
+- name: favorite_article_manual
   tool: manual_run
-  manual: zhihu/article_actions
+  manual: zhihu/favorite
+  skip_if_dry_run_and_missing_arg: target_url
+  args:
+    confirm_social: "{confirm_social}"
+  output_key: favorite_result
+  failure_handlers:
+  - screenshot
+- name: comment_article_manual
+  tool: manual_run
+  manual: zhihu/comment
   skip_if_dry_run_and_missing_arg: target_url
   args:
     comment_text: "{comment_text}"
     confirm_comment: "{confirm_comment}"
+  output_key: comment_result
+  failure_handlers:
+  - screenshot
+- name: like_article_manual
+  tool: manual_run
+  manual: zhihu/like
+  skip_if_dry_run_and_missing_arg: target_url
+  args:
     confirm_social: "{confirm_social}"
-  output_key: article_actions_result
+  output_key: like_result
+  failure_handlers:
+  - screenshot
+- name: upvote_article_manual
+  tool: manual_run
+  manual: zhihu/upvote
+  skip_if_dry_run_and_missing_arg: target_url
+  args:
+    confirm_social: "{confirm_social}"
+  output_key: upvote_result
   failure_handlers:
   - screenshot
