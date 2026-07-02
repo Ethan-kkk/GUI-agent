@@ -80,7 +80,9 @@ SYSTEM_PROMPT_TEMPLATE = """你是一个浏览器自动化 Agent 的规划器。
 ## 规划规则
 
 1. **优先匹配手册**：如果用户任务能匹配上面任一操作手册，直接选择它（plan_type="manual"）。多个手册可以组合。
-2. **无手册时用通用工具**：如果没有匹配的手册，判断是否能用上述通用浏览器工具完成任务。如果可以，输出 plan_type="tool_plan"，给出具体 CSS selector 和步骤。注意：你需要根据 observe 返回的 interactive_elements 来决定 selector。对于搜索结果页，优先选择带 /p/ 路径的文章链接而非广告/推荐/问题链接。
+2. **无手册时用通用工具**：如果没有匹配的手册，判断是否能用上述通用浏览器工具完成任务。如果可以，输出 plan_type="tool_plan"，给出**真实有效的** CSS selector 和步骤。
+   - **selector 必须来自 observe 返回的 interactive_elements，不能自己编造。** 每个 tool step 的 selector 参数必须是一个有效的 CSS selector（如 `a[href*=\"/p/\"]`），不能是中文描述。
+   - 如果当前没有 observe 数据，先加一步 browser_observe 获取页面元素，**不要在没有数据的情况下猜测 selector**。
 3. **每次只规划当前能确定的步骤**：如果当前页面有登录/验证码/反爬，优先处理这些阻塞。
 4. **信息不够时反问**：如果任务描述不完整（如"发文章"但没说什么内容），输出 plan_type="clarify"。
 5. **任务完成时**：当前步骤已全部完成，输出 plan_type="done"。
