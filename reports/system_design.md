@@ -47,6 +47,66 @@
 - **未知任务**走 ReAct：LLM 观察页面 → 思考 → 选择工具 → 执行 → 循环直到完成
 - **成功经验**自动沉淀：ReAct 首次成功的工具序列经 LLM 提炼后，生成手册候选（candidate），人工审核后 apply 为正式手册
 
+### 1.3 核心决策流程
+
+系统中存在两类决策者：**Planner（LLM）**做推理决策，**代码**做规则决策。以下是完整的决策时序。
+
+**运行时：每一轮的决策（谁在做什么决定）**
+
+```
+Agent 主循环（每轮执行 1 个 action）
+  │
+  ├─ Agent 代码：扫描 manuals/ 目录，构建 manual_catalog 列表
+  │
+  ├─ Planner LLM：拿到 {task, manual_catalog, 页面状态, 历史trace}
+  │   │
+  │   ├─ 判断：有没有手册能匹配当前子任务？
+  │   │   ├─ 有 → 输出 action_type="manual"
+  │   │   └─ 没有 → 输出 action_type="tool"（用通用浏览器工具）
+  │   │
+  │   └─ 判断：任务完成了吗？
+  │       └─ 完成了 → 输出 action_type="done"
+  │
+  ├─ Executor 代码（纯规则，不调 LLM）
+  │   ├─ action_type="manual" → ManualRunner 执行手册步骤
+  │   │   └─ selector primary 失败 → 代码自动试 fallback → 成功则生成候选（confidence 0.72）
+  │   ├─ action_type="tool" → BrowserTool 执行
+  │   │   └─ dry_run=True 且有副作用 → 代码直接跳过，返回 dry_run_skipped
+  │   └─ 执行后代码自动 observe → 更新页面快照
+  │
+  └─ 把执行结果回流给 Planner → 下一轮
+```
+
+**关键点：手册匹配是 Planner（LLM）决定的，不是代码 if/else。** Planner 拿到 manual_catalog 后自己判断哪个手册跟当前子任务匹配。
+
+**完成后的决策（手册沉淀）**
+
+```
+任务成功完成
+  │
+  └─ Agent 代码：trace 里有没有用 tool（非 manual）且成功的步骤？
+      ├─ 全是 manual → 不沉淀（已有手册，无需重复）
+      └─ 有 tool → 调 LLM 分析：这些工具操作里有没有可复用的单元？
+          ├─ 有 → 创建 candidate（confidence 0.5）→ 等人工审核
+          └─ 没有 → 不创建
+```
+
+**完整生命周期示例**
+
+```
+第 1 次："收藏这篇文章"
+  Round 1: Planner → observe（看看页面）
+  Round 2: Planner → tool(browser_click_selector)（没有收藏手册，自己找按钮）
+  Round 3: Planner → done（看到"已收藏"）
+  ── 任务成功 ──
+  代码检测：trace 里有 tool 步骤 → 调 LLM 沉淀 → 候选 zhihu/favorite 诞生
+  人工审核 apply → 手册库更新
+
+第 2 次："收藏这篇文章"
+  Round 1: Planner → manual(zhihu/favorite)（匹配到手册了！）
+  ── ManualRunner 1 轮执行完，0 Token ──
+```
+
 ---
 
 ## 2. 系统架构
@@ -95,50 +155,20 @@
                   └─────────────────┘
 ```
 
-### 2.2 核心数据流
+### 2.2 单轮数据流
 
-一次完整的 ReAct 轮次：
+每一轮 ReAct 循环的信息流：
 
 ```
-Agent.run(task)
-  │
-  ├─ 1. page_state ← _snapshot_to_page_state(ctx.last_snapshot)
-  │     包含：url, title, body_summary, interactive_elements, modals
-  │
-  ├─ 2. manual_catalog ← _build_manual_catalog()
-  │     从 manuals/ 目录扫描所有 YAML，提取 task_name + description + args_schema
-  │
-  ├─ 3. action ← Planner.plan(task, manual_catalog, trace, page_state)
-  │     1 次 LLM 调用，输出一个 Action：
-  │     {action_type, reasoning, tool, args, manual_name, manual_args}
-  │
-  ├─ 4. result ← Executor.execute_action(action, options)
-  │     · observe → 直接调 BrowserTool.observe()
-  │     · tool   → 检查 dry_run → 调 BrowserTool 对应方法 → auto-observe
-  │     · manual → 调 ManualRunner.run() → auto-observe
-  │     · done   → 返回 {done: true}
-  │     · clarify → 返回 {question: "..."}
-  │
-  └─ 5. ctx.trace.append({action, result})
-        → 带着最新 trace + snapshot 回到步骤 1，直到 done 或 max_rounds
+1. page_state ← 最新 observe 快照（URL/标题/正文/可交互元素/弹窗）
+2. manual_catalog ← 扫描 manuals/ 目录所有 YAML
+3. action ← Planner.plan(task, manual_catalog, trace, page_state)  ← 1 次 LLM 调用
+4. result ← Executor.execute_action(action)
+     · tool/manual 执行后自动 observe → 更新 page_state
+5. trace.append({action, result}) → 回到步骤 1，直到 done 或 max_rounds
 ```
 
-### 2.3 信息回流机制
-
-**Planner 永远能看到最新页面状态**，这是 ReAct 循环有效运转的关键：
-
-- `ctx.last_snapshot`：每次 tool/manual 执行后自动 observe，更新最新快照
-- `ctx.trace`：完整行动历史（包含每次 action 的 result 和 snapshot）
-- `modals` 字段：observe 时捕获弹窗/面板文本，Planner 能看到弹窗内容
-
-Planner 的 LLM 上下文由三部分拼接：
-```
-System Prompt = 模板（ReAct 说明 + 工具列表 + 输出格式）
-              + manual_catalog（动态注入）
-              + task（用户任务）
-              + page_state（最新 observe 快照文本化）
-              + trace（历史行动摘要）
-```
+Planner 永远能看到最新页面状态——每次 tool/manual 执行后代码自动 observe 并更新快照。LLM 上下文 = System Prompt + manual_catalog + task + page_state + trace。
 
 ---
 
@@ -146,65 +176,27 @@ System Prompt = 模板（ReAct 说明 + 工具列表 + 输出格式）
 
 ### 3.1 Agent (agent.py)
 
-主入口，持有所有子组件，运行 ReAct 循环。
+主入口，持有所有子组件，运行 ReAct 循环。关键设计决策：
 
-**关键设计决策：**
-
-- **1 action/round**：每轮只让 Planner 输出一个动作，执行后立刻回流结果。不搞多步计划一次性执行——因为页面状态随时变化，执行完第一步后的页面状态可能和 Planner 预想的完全不同。
-- **stuck-loop 检测**：同一错误连续出现 3 次 → 自动停止，避免无限循环。
-- **Interaction 协议**：支持 CLI（终端 input）和 Callback（程序化回调）两种交互模式，用于处理登录、验证码、用户输入等中断场景。
-
-**数据类型：**
-
-```python
-@dataclass
-class AgentOptions:
-    max_rounds: int = 15        # 最大轮次
-    dry_run: bool = True        # 默认只读
-    explicit_publish: bool = False
-    confirm_comment: bool = False
-    confirm_social: bool = False
-    headless: bool = False
-    no_manual: bool = False     # 纯 ReAct 模式（对照实验用）
-
-@dataclass
-class AgentResult:
-    success: bool
-    rounds: int
-    duration_seconds: float
-    token_usage: dict[str, int]   # prompt/completion/total
-    mode: str                     # "react" | "react-no-manual"
-    selectors_used: list[str]
-    candidates_created: list[str]
-    errors: list[dict]
-```
+- **1 action/round**：每轮只输出一个动作，执行后立刻回流结果。页面状态随时变化，多步计划第一步执行后状态就变了。
+- **stuck-loop 检测**：同一错误连续 3 次 → 自动停止。
+- **Interaction 协议**：支持 CLI 和 Callback 两种模式，处理登录、验证码、用户输入等中断。
 
 ### 3.2 Planner (planner.py)
 
-每次调用产生**一个** Action，不生成完整计划。
-
-**LLM 接入：**
-
-- OpenAI 兼容 API（当前用 DeepSeek v4-flash）
-- 支持 Anthropic API 切换
-- `reasoning_effort: "low"` 防止 DeepSeek reasoning_content 吞掉所有 token
-- JSON 解析兼容：处理 markdown 围栏、尾逗号、从 reasoning_content 提取
+每次调用产生**一个** Action，不生成完整计划。当前接入 DeepSeek v4-flash（OpenAI 兼容 API）。
 
 **Action 类型：**
 
-| action_type | 含义 | 示例 |
-|-------------|------|------|
-| `observe` | 观察当前页面 | 看看页面上有什么 |
-| `tool` | 调用浏览器原语 | `browser_click_selector` |
-| `manual` | 执行手册 | `zhihu/search` |
-| `done` | 任务完成 | 收藏按钮已变为"已收藏" |
-| `clarify` | 询问用户 | "请问文章标题是什么？" |
+| action_type | 含义 |
+|-------------|------|
+| `observe` | 观察当前页面 |
+| `tool` | 调用浏览器原语（click/fill/press） |
+| `manual` | 执行手册 |
+| `done` | 任务完成 |
+| `clarify` | 询问用户 |
 
-**关键 Prompt 设计原则：**
-
-- **零网站特化**：System Prompt 里没有任何知乎/xiaohongshu 等网站名。所有领域知识通过 `manual_catalog` 动态注入。
-- **selector 必须来自 observe**：Planner 只能用 observe 返回的 interactive_elements 中出现的属性来构造 selector，不能编造。
-- **信任工具结果**：click 返回 ok 就代表 DOM 层面执行成功，即使 observe 没看到变化也不代表失败。
+**关键原则：零网站特化。** System Prompt 里没有任何网站名。所有领域知识通过 `manual_catalog` 动态注入。selector 必须来自 observe 返回的元素，不能编造。
 
 ### 3.3 Executor (executor.py)
 
@@ -234,150 +226,46 @@ Executor ──────────├── action_type=manual → ManualRu
 
 ### 3.4 BrowserTool (browser_tool.py)
 
-Playwright 的薄封装层，提供统一的浏览器操作接口。
+Playwright 的薄封装层，提供 `open_page` / `click` / `click_text` / `fill` / `press` / `observe` / `get_element_state` / `screenshot` 接口。
 
-| 方法 | 功能 |
-|------|------|
-| `open_page(url)` | 导航到 URL |
-| `click(selector)` | CSS 选择器点击 + 新标签页自动切换 |
-| `click_text(text)` | 按可见文字点击 + 新标签页自动切换 |
-| `fill(selector, value)` | 填写输入框 |
-| `press(key)` | 按键（Enter/Escape 等） |
-| `observe()` | 返回 DOM 快照（URL/标题/正文/可交互元素/弹窗） |
-| `get_element_state(selector)` | 读取单个元素的完整状态 |
-| `screenshot(path)` | 全页截图 |
-
-**observe 返回结构：**
-
-```json
-{
-  "url": "https://...",
-  "title": "...",
-  "body_text": "...",
-  "interactive_elements": [
-    {
-      "index": 0,
-      "tag": "a",
-      "text": "链接文字",
-      "aria_label": "无障碍标签",
-      "href": "/question/123",  // 原始属性（非绝对 URL）
-      "placeholder": "...",
-      "visible": true
-    }
-  ],
-  "modals": ["弹窗文本内容"]
-}
-```
-
-- `href` 返回原始 DOM 属性（通常是相对路径），与 CSS `href*=` 选择器一致
-- `modals` 捕获 `.Modal-content`, `[role='dialog']` 等弹窗内容
-- `interactive_elements` 按 DOM 顺序排列，先出现的元素 index 更小
+**observe 返回**：URL、标题、正文摘要、可交互元素列表（含 index/tag/text/href/aria_label）、弹窗文本。`href` 返回原始 DOM 属性（非绝对 URL），与 CSS `href*=` 选择器一致。
 
 ### 3.5 ManualRunner (manual_executor.py)
 
-解析 YAML 手册并逐步执行。
+解析 YAML 手册并逐步执行。核心能力：
 
-**selector 解析链：** 每个 selector 有 primary + 多个 fallback，依次尝试直到匹配：
+- **selector 链**：primary + 多个 fallback，依次尝试。fallback 命中时自动生成候选补丁（confidence 0.72）。
+- **状态感知**：toggle 操作（收藏/点赞）先读当前状态，已是目标状态则跳过（`already_satisfied`），避免盲目点击反转状态。
+- **跳过逻辑**：参数缺失跳过、确认参数未传跳过、dry_run 模式跳过。
 
-```yaml
-selectors:
-  favorite_button:
-    primary: button[aria-label*="收藏"]
-    fallback:
-    - button:has-text("收藏")
-    - '[role="button"]:has-text("收藏")'
-```
-
-执行时先试 primary，失败则试 fallback[0]、fallback[1]... 第一个命中的写入候选补丁（confidence 0.72），供人工审核是否把 fallback 升级为主 selector。
-
-**状态感知执行 (browser_ensure_element_state)：**
-
-收藏/点赞等 toggle 类操作不能盲目点击（可能反转状态）。ManualRunner 会：
-1. 读取元素当前状态（aria-label / aria-pressed / class）
-2. 与 `states` 中定义的目标状态对比
-3. 已是目标状态 → 跳过（`already_satisfied`）
-4. 不是目标状态 → 执行 corrective_action（click 或 fill）
-5. 执行后再次读取状态，验证是否到达目标
-
-**跳过逻辑（三层保护）：**
-
-```
-step 执行前检查：
-  1. skip_if_arg_false: ensure_favorite → 参数为 false 时跳过整个 step
-  2. skip_if_missing_arg: comment_text  → 必要参数缺失时跳过
-  3. safety.confirm_arg: confirm_social → 用户未确认时跳过（需 --confirm-social）
-  4. dry_run → 有副作用的 step 在 dry_run 模式下跳过
-```
+详见第 4 节手册系统。
 
 ---
 
 ## 4. 操作手册系统
 
-### 4.1 设计理念
+操作手册是本系统的核心创新点——把"需要看图推理的操作"变成"查表执行"。
 
-操作手册是本系统的核心创新点。它把"需要看图推理的操作"变成"查表执行"，是系统能同时解决速度、成本、稳定性三个问题的关键。
-
-**手册存什么 / 不存什么：**
+### 4.1 手册存什么
 
 | 存 | 不存 |
 |----|------|
-| 关键元素的 selector（primary + fallback 链） | 用户要输入的内容（标题、正文等 → 这是 args） |
+| 关键元素的 selector（primary + fallback 链） | 用户输入内容（标题、正文等 → 这是 args） |
 | 操作步骤和顺序 | 账号密码 / Cookie |
-| 状态判断条件（什么是"成功"） | 每次运行都变的数据（搜索结果数量） |
-| 安全约束（哪些操作需要确认） | 通用浏览器行为（BrowserTool 自己处理） |
-| 已知弹窗的处理方式 | |
+| 状态判断条件（什么是"成功"） | 每次运行都变的数据 |
+| 安全约束（哪些操作需要确认） | 通用浏览器行为（BrowserTool 处理） |
 
-### 4.2 颗粒度原则：一个手册 = 一个用户意图
+### 4.2 颗粒度：一个手册 = 一个用户意图
 
-手册的粒度边界定义为**用户会说出的最小自然语言意图**：
-
-| 合适的粒度（一个意图） | 太粗（多个意图捆在一起） | 太细（不是用户意图） |
+| 合适 | 太粗 | 太细 |
 |---|---|---|
-| "搜索" / "收藏" / "点赞" / "发布文章" / "评论" | "文章页所有互动操作" | "打开浏览器" / "等待元素加载" |
+| "搜索" / "收藏" / "点赞" / "发布" / "评论" | "文章页所有互动操作" | "等待元素加载" |
 
-**为什么不能捆在一起？** 如果把收藏/点赞/评论塞进一个手册（如旧版 `article_actions.yaml`），Planner 必须传 `ensure_favorite: true, ensure_like: false, ensure_upvote: false` 这种 flag 来选择性执行。这增加了调用复杂度，且 LLM 容易传错参数。
+一个手册对应一个动作词。编排型手册（如 `full_benchmark.yaml`）通过嵌套 `manual_run` 组合子手册，用于测试，不是普通用户意图。
 
-拆分为独立手册后，Planner 的调用变得简单直接：
-```
-用户："收藏这篇文章"
-Planner：匹配 zhihu/favorite → 调用 → 完成
-```
+### 4.3 YAML Schema
 
-**编排型手册**（如 `full_benchmark.yaml`）是例外：它通过嵌套 `manual_run` 组合多个子手册，用于测试和 benchmark，不是普通用户意图。
-
-### 4.3 手册如何被调用
-
-Planner 通过**任务拆解 → 匹配 → 执行**三步调用手册：
-
-**Step 1: 任务拆解。** Planner 将复合任务拆为多个子意图：
-
-```
-用户："搜索人工智能并收藏第一篇文章"
-  → 子意图 1: 搜索（在搜索页操作）
-  → 子意图 2: 点击文章（导航到文章页）
-  → 子意图 3: 收藏（在文章页操作）
-```
-
-**Step 2: 匹配手册。** Planner 在 `manual_catalog` 中查找与当前子意图匹配的手册。匹配依据是手册的 `id` 和 `description` 字段中的关键词：
-
-```
-子意图"搜索" → description 含"搜索" → zhihu/search
-子意图"收藏" → description 含"收藏" → zhihu/favorite
-子意图"点击文章" → 无匹配手册 → 用 browser_click_selector 通用工具
-```
-
-**Step 3: 逐轮执行。** 每轮只执行一个 action（一个手册或一个工具）。上一步的执行结果通过 `trace` 回流给 Planner，Planner 据此决定下一步：
-
-```
-Round 1: Planner → manual(zhihu/search)    → 搜索页打开
-Round 2: Planner → tool(browser_click_text) → 进入文章页（无匹配手册）
-Round 3: Planner → manual(zhihu/favorite)   → 收藏完成
-Round 4: Planner → done
-```
-
-### 4.4 YAML Schema
-
-以 `zhihu/favorite.yaml` 为例，展示一个完整的单一意图手册：
+以 `zhihu/favorite.yaml` 为例：
 
 ```yaml
 task_name: zhihu_favorite
@@ -416,57 +304,35 @@ steps:
     confirm_arg: confirm_social
 ```
 
-### 4.5 手册目录结构
+### 4.5 手册沉淀
+
+手册的三种来源：
+
+**人工编写（冷启动）：** 用 DevTools 找 selector，写 YAML。当前所有手册都是人工编写。
+
+**Auto-Distill（自动沉淀）：** 任务成功且 trace 里有 tool 步骤时，LLM 分析工具序列，提取可复用操作单元，创建候选（confidence 0.5）。人工审核后 apply 为正式手册。
+
+**Fallback 候选：** 手册的 primary selector 失败但 fallback 成功时，自动生成候选（confidence 0.72）。人工审核后升级。
+
+所有候选**不自动修改正式手册**，必须人工 `manual_candidate_apply`。LLM 生成的 selector 可能不稳定，人工审核是质量保证的最后防线。
+
+### 4.6 手册目录结构
 
 ```
 manuals/
 ├── zhihu/
-│   ├── search.yaml              # 搜索（单一意图）
-│   ├── publish_article.yaml     # 发布文章（单一意图）
-│   ├── favorite.yaml            # 收藏（单一意图）
-│   ├── like.yaml                # 点赞（单一意图）
-│   ├── upvote.yaml              # 赞同（单一意图）
-│   ├── comment.yaml             # 评论（单一意图）
+│   ├── search.yaml              # 搜索
+│   ├── publish_article.yaml     # 发布文章
+│   ├── favorite.yaml            # 收藏
+│   ├── like.yaml                # 点赞
+│   ├── upvote.yaml              # 赞同
+│   ├── comment.yaml             # 评论
 │   └── full_benchmark.yaml      # 编排型：组合多个子手册
 ├── github/
 │   └── create_repo.yaml         # 创建仓库（跨网站验证）
-├── wps.yaml                     # WPS 客户端（stub，二阶段）
-└── wechat.yaml                  # 微信客户端（stub，三阶段）
+├── wps.yaml                     # WPS（stub，二阶段）
+└── wechat.yaml                  # 微信（stub，三阶段）
 ```
-
-### 4.6 手册沉淀（Auto-Distill）
-
-手册有三种来源，覆盖从冷启动到自动化沉淀的完整生命周期：
-
-**来源 1：人工编写（冷启动）**
-
-用 DevTools 找 selector，手动写 YAML。这是系统起步阶段的主要方式，当前所有手册都是人工编写的。
-
-**来源 2：Auto-Distill（自动沉淀）**
-
-当用户给出一个**没有匹配手册**的任务时，Planner 用通用工具（observe/click/fill）逐步完成。如果任务成功，系统会：
-
-1. 提取成功的工具序列（trace 中 type="tool" 且 status="ok" 的 action）
-2. 调用 LLM 分析：哪些子序列是"可复用的操作单元"（换个类似任务还会用到的）？哪些是一次性的？
-3. LLM 输出一个 JSON 格式的手册提案
-4. 创建候选补丁（candidate），confidence 0.5
-5. 人工审核后 apply 为正式手册
-
-```
-首次执行（无手册）：Planner 用 5 轮工具调用完成收藏 → auto-distill → 候选 zhihu/favorite
-人工审核 apply 后：Planner 匹配 zhihu/favorite → 1 轮手册调用完成收藏
-```
-
-**来源 3：Fallback 候选**
-
-手册的 selector 链中，如果 primary 选择器失败但 fallback 成功，系统自动生成候选补丁（confidence 0.72）。人工审核后可将 fallback 升级为 primary，持续迭代 selector 的准确性。
-
-**候选审核机制：**
-
-所有候选**不会自动修改正式手册**。必须通过 `manual_candidate_apply` 显式 apply。这是因为：
-- LLM 生成的 selector 可能不稳定（不同页面结构下可能失败）
-- Fallback 命中可能只是偶然（页面临时结构变化）
-- 人工审核是质量保证的最后防线
 
 ---
 
@@ -494,20 +360,7 @@ Planner 收到 `dry_run_skipped` 后不会误判为成功。
 
 ### 5.3 人工接管 (human_checkpoint.py)
 
-检测到以下状态时暂停执行，等待人工处理：
-- 登录页面（通用关键词匹配，中英文）
-- 验证码 / CAPTCHA
-- 反爬检测页面
-- 安全验证
-
-暂停后用户在浏览器中手动完成操作，按回车继续，Planner 重新观察页面后继续执行。
-
-### 5.4 候选补丁审核
-
-所有经验沉淀都必须人工审核：
-- Fallback selector 候选：confidence 0.72
-- Auto-Distill 手册候选：confidence 0.5
-- 不会自动修改正式手册 YAML
+检测到登录页面、验证码、反爬检测时暂停执行，等人工处理后继续。通用关键词匹配（中英文），不绑定特定网站。
 
 ---
 
@@ -650,7 +503,7 @@ selectors:
 
 ---
 
-## 8. 技术栈
+## 8. 技术栈与文件结构
 
 | 组件 | 技术 |
 |------|------|
@@ -658,37 +511,26 @@ selectors:
 | 浏览器自动化 | Playwright (async API) |
 | LLM | DeepSeek v4-flash（OpenAI 兼容 API） |
 | 手册格式 | YAML |
-| 日志格式 | JSONL |
-| 包管理 | pip + requirements.txt |
-| 环境管理 | conda (manual-agent) |
-
----
-
-## 9. 项目文件结构
+| 日志 | JSONL |
 
 ```
-GUI-agent/
-├── src/manual_agent/
-│   ├── agent.py              # 主入口：ReAct 循环
-│   ├── planner.py            # LLM Planner（1 次调用/轮）
-│   ├── executor.py           # 统一执行器（dry_run 保护 + auto-observe）
-│   ├── browser_tool.py       # Playwright 封装
-│   ├── manual_executor.py    # YAML 手册执行器
-│   ├── manual_manager.py     # 手册读写管理
-│   ├── manual_candidate.py   # 候选补丁机制
-│   ├── human_checkpoint.py   # 登录/验证码检测
-│   ├── evaluator.py          # 日志记录（StepLogger/ToolCallLogger）
-│   ├── cli.py                # CLI 入口
-│   └── logger.py             # 日志配置
-├── manuals/                   # YAML 操作手册
-├── reports/                   # 报告文档
-├── logs/                      # 运行日志
-└── .browser-data/             # 浏览器持久化数据（登录态）
+src/manual_agent/
+├── agent.py              # ReAct 主循环
+├── planner.py            # LLM Planner
+├── executor.py           # 执行器（dry_run + auto-observe）
+├── browser_tool.py       # Playwright 封装
+├── manual_executor.py    # YAML 手册执行
+├── manual_manager.py     # 手册读写
+├── manual_candidate.py   # 候选补丁
+├── human_checkpoint.py   # 登录/验证码检测
+├── evaluator.py          # 日志记录
+├── cli.py                # CLI 入口
+└── logger.py             # 日志配置
 ```
 
 ---
 
-## 10. 开发路线
+## 9. 开发路线
 
 | 阶段 | 时间 | 状态 | 产出物 |
 |------|------|------|--------|
