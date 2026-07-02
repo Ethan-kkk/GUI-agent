@@ -427,7 +427,6 @@ manuals/
 │   ├── like.yaml                # 点赞（单一意图）
 │   ├── upvote.yaml              # 赞同（单一意图）
 │   ├── comment.yaml             # 评论（单一意图）
-│   ├── article_actions.yaml     # 已废弃，保留兼容
 │   └── full_benchmark.yaml      # 编排型：组合多个子手册
 ├── github/
 │   └── create_repo.yaml         # 创建仓库（跨网站验证）
@@ -566,21 +565,84 @@ Planner 收到 `dry_run_skipped` 后不会误判为成功。
 
 不需要改任何 Python 代码。
 
-### 7.2 桌面端扩展预留
+### 7.2 桌面端扩展：WPS 与微信
 
-Planner 的 Action 有 `target` 字段预留（当前固定 "browser"），Agent 根据 target 分发给不同 Executor：
+当前系统只覆盖浏览器（Playwright）。项目要求的第三四周接入 WPS，第五六周接入微信。两者都是 Windows 桌面应用，需要从 BrowserTool 切换到 Windows UI 自动化。
+
+**核心挑战：从 Web DOM 到 Windows UIA**
+
+| 维度 | 浏览器（当前） | WPS/微信（目标） |
+|------|--------------|----------------|
+| 自动化接口 | Playwright → DevTools Protocol | Windows UIA / Win32 API |
+| 元素定位 | CSS 选择器（`button[aria-label*='收藏']`） | UIA 属性（`Name`, `AutomationId`, `ControlType`） |
+| 页面快照 | `document.querySelectorAll` 遍历 DOM 树 | UIA TreeWalker 遍历控件树 |
+| 交互原语 | click / fill / press（Web API） | Invoke / Toggle / ValuePattern（UIA Pattern） |
+| 状态读取 | `aria-label`, `class`, `aria-pressed` | UIA TogglePattern / ValuePattern / 属性 |
+
+**架构接入方案：Executor 分发**
+
+当前 Planner 的 Action 已预留 `target` 字段（固定 "browser"）。桌面端接入时，Agent 根据 target 分发给不同 Executor：
 
 ```
-Agent
-  ├── BrowserExecutor (已实现)
-  ├── DesktopExecutor (stub → 二阶段接 Windows-MCP/UIA)
-  └── VisionExecutor  (stub → 三阶段接 UI-TARS/多模态模型)
+Agent.run(task)
+  │
+  ├─ Planner.plan(task, ...) → Action {target: "browser" | "desktop"}
+  │
+  ├─ target="browser" → BrowserExecutor（已实现）
+  │     └── Playwright + CSS selector + DOM observe
+  │
+  └─ target="desktop" → DesktopExecutor（第三周实现）
+        └── Windows-MCP/UIA + UIA 属性 + 控件树 observe
 ```
 
-接入桌面端只需：
-1. 实现 `DesktopExecutor`（对接 Windows UIA）
-2. 写 `manuals/wps/*.yaml` 操作手册
-3. Agent 核心循环和 Planner 不需要改动
+关键：**Planner 的 ReAct 循环、手册匹配、dry_run 保护、候选补丁机制全部复用**。只有最底层的"怎么找到元素"和"怎么点击"换了实现。
+
+**WPS 接入路线（第三四周）**
+
+WPS 是结构化的办公软件，操作模式相对固定（菜单栏、工具栏、文档编辑区）。技术路线：
+
+1. **对接 Windows-MCP**：Windows-MCP 提供 `computer` 和 `screen` 两类工具。`computer` 工具通过 UIA 操作控件（click/type/scroll/drag），`screen` 工具通过截图 + 视觉模型理解界面。
+2. **实现 DesktopTool**：对标 BrowserTool，提供 `observe()` / `click()` / `fill()` 等统一接口，底层调 Windows-MCP。observe 返回 UIA 控件树（类比 DOM 快照）。
+3. **编写 WPS 手册**：`manuals/wps/*.yaml`，覆盖"新建文档"、"编辑内容"、"保存"、"导出 PDF"等操作。selector 用 UIA 属性（如 `Name='保存'`、`ControlType=Button`）。
+4. **评测指标**：同样对比有手册 vs 无手册的 ReAct，关注成功率和操作步数。
+
+预期产出：
+- `windows_tool.py`（DesktopTool 实现）
+- `manuals/wps/new_document.yaml`、`wps/edit_content.yaml`、`wps/save.yaml` 等
+- WPS 评测数据（有手册 vs 无手册对比）
+
+**微信接入路线（第五六周）**
+
+微信比 WPS 更有挑战性：UI 结构复杂（聊天列表 + 输入区 + 多种消息类型），且有 WeChat-Windows-MCP 开源项目可参考。技术路线：
+
+1. **对接 WeChat-Windows-MCP**：该项目通过 `pyautogui` + `uiautomation` + `win32api` + `Pillow` 直接操控微信窗口，支持发送/读取消息、文件传输、群聊管理、朋友圈等。不依赖第三方客户端或 HTTP API。
+2. **扩展 DesktopTool**：在 WPS 阶段的 DesktopTool 基础上增加微信特定的 observe 逻辑（识别聊天列表、消息气泡、输入框等控件）。
+3. **编写微信手册**：`manuals/wechat/*.yaml`，覆盖"发消息"、"发文件"、"搜索联系人"、"发朋友圈"等。
+4. **难点**：微信的 UI 元素没有标准 AutomationId（大部分是自绘控件），需要依赖坐标偏移或图像匹配作为 fallback。这恰好是"操作文档 + 视觉兜底"方案的验证场景。
+
+预期产出：
+- 微信手册库（`manuals/wechat/send_message.yaml` 等）
+- DesktopTool 微信适配（自绘控件的 fallback 定位策略）
+- 微信操作评测数据
+
+**操作文档沉淀标准（贯穿第三四周和第五六周）**
+
+桌面端的手册 YAML schema 与浏览器端保持一致（selectors / steps / states / safety），只是 selector 的语法从 CSS 变为 UIA 属性表达式。这验证了手册系统的通用性：
+
+```yaml
+# 浏览器手册 selector（当前）
+selectors:
+  favorite_button:
+    primary: button[aria-label*="收藏"]
+
+# 桌面端手册 selector（WPS 场景）
+selectors:
+  save_button:
+    primary: "[Name='保存'][ControlType=Button]"
+    fallback:
+    - "[AutomationId='save_btn']"
+    - "[Name='Save'][ControlType=MenuItem]"
+```
 
 ### 7.3 MCP Server 接入（已移除）
 
@@ -630,10 +692,16 @@ GUI-agent/
 
 | 阶段 | 时间 | 状态 | 内容 |
 |------|------|------|------|
-| 第 1 周 | 6.16-6.22 | **已完成** | 框架搭建 + 知乎 baseline + ReAct Agent + 操作手册系统 |
-| 第 2 周 | 6.23-6.29 | **进行中** | 稳定性优化 + 对照实验 + 系统设计文档 |
-| 第 3 周 | 6.30-7.6 | 待开始 | WPS 客户端接入（Windows-MCP/UIA） |
-| 第 4 周 | 7.7-7.13 | 待开始 | 视觉兜底 + 总结报告 + 答辩 PPT |
+| 第 1 周 | 6.29-7.5 | **进行中** | 系统设计文档 + 知乎网页端全流程 Agent |
+| 第 2 周 | 7.6-7.12 | 待开始 | Agent 评测 + 体验优化 + ReAct 对照实验 |
+| 第 3 周 | 7.13-7.19 | 待开始 | WPS 桌面端接入（Windows-MCP/UIA） |
+| 第 4 周 | 7.20-7.26 | 待开始 | 微信接入（WeChat-Windows-MCP）+ 视觉兜底 + 总结报告 |
+
+> 里程碑要求（摘自项目说明）：
+> - 第一二周：开源 GUI Agent + 操作文档沉淀方案。ReAct 对比实验证明方案有效性
+> - 第三四周：特化 WPS 应用，评测对比特化效果。沉淀 Windows GUI Agent 操作文档标准和评测标准
+> - 第五六周：特化微信应用，沉淀特化方案
+> - 第六七周：整理沉淀 + 答辩 PPT
 
 ### 第一阶段已实现能力
 
