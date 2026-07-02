@@ -129,6 +129,8 @@ class Executor:
                 if action.tool in ("browser_open_url", "browser_click_selector",
                                    "browser_click_text", "browser_press",
                                    "browser_fill_selector"):
+                    import asyncio
+                    await asyncio.sleep(0.3)  # let animations/transitions settle
                     try:
                         snap = await self.browser.observe(max_text_chars=1200, max_elements=60)
                         trace["snapshot"] = snap
@@ -146,6 +148,8 @@ class Executor:
                 result = await self.execute(step, None, options)
                 trace = self._result_to_trace(result)
                 # Auto-observe after manual so planner can verify result
+                import asyncio
+                await asyncio.sleep(0.3)
                 try:
                     snap = await self.browser.observe(max_text_chars=1200, max_elements=60)
                     trace["snapshot"] = snap

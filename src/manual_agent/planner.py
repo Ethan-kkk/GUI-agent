@@ -241,7 +241,7 @@ class Planner:
         elements = page_state.get("interactive_elements") or []
         if elements:
             lines.append("可交互元素（共 {} 个）:".format(len(elements)))
-            for e in elements[:50]:  # cap to avoid token blowup
+            for e in elements[:50]:
                 parts = [f"#{e.get('index','?')}", e.get("tag", "")]
                 if e.get("text"):
                     parts.append(f"text='{e['text'][:40]}'")
@@ -254,6 +254,14 @@ class Planner:
                 lines.append("  " + " ".join(parts))
         else:
             lines.append("可交互元素: （空，可能页面还没加载或需要滚动）")
+
+        modals = page_state.get("modals") or []
+        if modals:
+            lines.append("弹窗/面板文本:")
+            for m in modals[:3]:
+                text = str(m)[:200]
+                if text.strip():
+                    lines.append(f"  \"{text}\"")
 
         return "\n".join(lines)
 

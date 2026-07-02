@@ -359,10 +359,12 @@ class Agent:
         if not snapshot:
             return None
         elements = snapshot.get("interactive_elements") or []
+        modals = snapshot.get("modals") or []
         return {
             "url": snapshot.get("url", ""),
             "title": snapshot.get("title", ""),
             "body_summary": (snapshot.get("body_text") or "")[:400],
+            "modals": modals[:3],  # include dialog text so planner sees popups
             "interactive_elements": [
                 {
                     "index": e.get("index"),
