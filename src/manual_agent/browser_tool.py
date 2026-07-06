@@ -294,6 +294,7 @@ class BrowserTool:
     ) -> str:
         page = self._ensure_page()
         self._cdp_session = None  # CDP session is bound to a specific page
+        self._last_elements = []  # snapshot cache is stale after navigation
         await page.goto(
             url,
             wait_until=wait_until,
@@ -417,14 +418,29 @@ class BrowserTool:
             )
 
         # Search cached elements from last observe()
+        # Match priority: exact > query-in-element > element-in-query (len >= 4)
         matched = None
         for el in self._last_elements:
             el_text = (el.get("text") or "").strip()
             if not el_text:
                 continue
-            if text == el_text or text in el_text or el_text in text:
+            if text == el_text:
                 matched = el
                 break
+
+        if not matched:
+            for el in self._last_elements:
+                el_text = (el.get("text") or "").strip()
+                if el_text and text in el_text:
+                    matched = el
+                    break
+
+        if not matched and len(text) >= 4:
+            for el in self._last_elements:
+                el_text = (el.get("text") or "").strip()
+                if el_text and el_text in text:
+                    matched = el
+                    break
 
         if not matched:
             raise RuntimeError(
