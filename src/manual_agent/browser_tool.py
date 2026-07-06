@@ -389,7 +389,12 @@ class BrowserTool:
         return info
 
     async def click_element(self, selector: str) -> dict[str, Any]:
-        """Find an element by CSS selector, scroll it into view, and click via JS el.click().
+        """Find an element by CSS selector, scroll it into view, and click via CDP mouse events.
+
+        Uses CDP Input.dispatchMouseEvent instead of el.click() because real
+        mouse events (mouseMoved→mousePressed→mouseReleased) trigger UI
+        components that only listen to mousedown/mouseup, e.g. Ant Design
+        modals and React synthetic event delegation.
 
         Returns dict with found, x, y, text keys.
         """
@@ -401,21 +406,21 @@ class BrowserTool:
             if (!el) return {found: false};
             el.scrollIntoView({block: 'center'});
             var rect = el.getBoundingClientRect();
-            el.click();
             return {found: true, x: rect.left + rect.width/2, y: rect.top + rect.height/2,
                     text: (el.innerText || '').trim().slice(0, 100)};
         }""", selector)
         if not info.get("found"):
             raise RuntimeError(f"Element not found: {selector}")
+        await self.click_at(info["x"], info["y"])
         await self._maybe_switch_to_new_tab(n_pages, before_url)
         return info
 
     async def click_by_text(self, text: str) -> dict[str, Any]:
-        """Find an interactive element by visible text and click it via JS el.click().
+        """Find an interactive element by visible text and click via CDP mouse events.
 
-        Uses DOM click() instead of CDP Input.dispatchMouseEvent because SPA
-        frameworks (React/Vue) use event delegation that may not catch raw CDP
-        mouse events.  el.click() dispatches standard DOM events that always work.
+        Uses CDP Input.dispatchMouseEvent (real mouse event sequence) instead
+        of el.click(), so Ant Design modals and similar mousedown-only listeners
+        work correctly.
 
         Searches interactive elements first, then cursor:pointer elements.
         """
@@ -434,7 +439,6 @@ class BrowserTool:
                 if (t === text || t.includes(text)) {
                     el.scrollIntoView({block: 'center'});
                     rect = el.getBoundingClientRect();
-                    el.click();
                     return {found: true, x: rect.left + rect.width/2, y: rect.top + rect.height/2,
                             text: t.slice(0, 100), tag: el.tagName};
                 }
@@ -450,7 +454,6 @@ class BrowserTool:
                 if (t && (t === text || t.includes(text))) {
                     el.scrollIntoView({block: 'center'});
                     rect = el.getBoundingClientRect();
-                    el.click();
                     return {found: true, x: rect.left + rect.width/2, y: rect.top + rect.height/2,
                             text: t.slice(0, 100), tag: el.tagName};
                 }
@@ -459,6 +462,7 @@ class BrowserTool:
         }""", text)
         if not info.get("found"):
             raise RuntimeError(f"No clickable element with text '{text}' found on page")
+        await self.click_at(info["x"], info["y"])
         await self._maybe_switch_to_new_tab(n_pages, before_url)
         return info
 
