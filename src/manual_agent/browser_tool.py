@@ -241,6 +241,7 @@ class BrowserTool:
         self.context: Any = None
         self.page: Any = None
         self._cdp_session: Any = None
+        self._last_elements: list[dict[str, Any]] = []  # elements from last observe()
         from manual_agent.logger import setup_logger
         self.logger = setup_logger(__name__)
 
@@ -367,27 +368,6 @@ class BrowserTool:
         await cdp.send("Input.dispatchMouseEvent", {"type": "mousePressed", "x": xi, "y": yi, "button": "left", "clickCount": 1})
         await cdp.send("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": xi, "y": yi, "button": "left", "clickCount": 1})
 
-    async def js_click(self, selector: str) -> dict[str, Any]:
-        """Click an element by triggering its DOM click() method via JS.
-
-        This is more reliable than CDP Input.dispatchMouseEvent for SPA
-        frameworks (React, Vue) because el.click() dispatches standard DOM
-        events that framework event delegation systems always catch.
-        """
-        page = self._ensure_page()
-        info = await page.evaluate("""(selector) => {
-            var el = document.querySelector(selector);
-            if (!el) return {found: false};
-            el.scrollIntoView({block: 'center'});
-            var rect = el.getBoundingClientRect();
-            el.click();
-            return {found: true, x: rect.left + rect.width/2, y: rect.top + rect.height/2,
-                    text: (el.innerText || '').trim().slice(0, 100), tag: el.tagName};
-        }""", selector)
-        if not info.get("found"):
-            raise RuntimeError(f"Element not found: {selector}")
-        return info
-
     async def click_element(self, selector: str) -> dict[str, Any]:
         """Find an element by CSS selector, scroll it into view, and click via CDP mouse events.
 
@@ -416,55 +396,63 @@ class BrowserTool:
         return info
 
     async def click_by_text(self, text: str) -> dict[str, Any]:
-        """Find an interactive element by visible text and click via CDP mouse events.
+        """Find an element by text from the last observe() snapshot and click via CDP.
 
-        Uses CDP Input.dispatchMouseEvent (real mouse event sequence) instead
-        of el.click(), so Ant Design modals and similar mousedown-only listeners
-        work correctly.
+        Uses the cached element list from the most recent observe() call,
+        so the click targets the exact same DOM tree walk output that the
+        Planner sees.  No querySelectorAll — fully consistent with the
+        snapshot system.
 
-        Searches interactive elements first, then cursor:pointer elements.
+        Falls back to querySelector with the stored selector if the element
+        was removed and re-created between observe and click (SPA soft nav).
         """
         page = self._ensure_page()
         n_pages = len(self.context.pages)
         before_url = page.url
-        info = await page.evaluate("""(text) => {
-            var candidates = document.querySelectorAll(
-                'a, button, [role="button"], [role="link"], [role="tab"], [role="menuitem"],'
-                + ' [onclick], [contenteditable="true"], input[type="submit"], input[type="button"]'
-            );
-            for (var el of candidates) {
-                var rect = el.getBoundingClientRect();
-                if (rect.width === 0 || rect.height === 0) continue;
-                var t = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim();
-                if (t === text || t.includes(text)) {
-                    el.scrollIntoView({block: 'center'});
-                    rect = el.getBoundingClientRect();
-                    return {found: true, x: rect.left + rect.width/2, y: rect.top + rect.height/2,
-                            text: t.slice(0, 100), tag: el.tagName};
-                }
-            }
-            // Fallback: cursor:pointer elements (SPA cards etc.)
-            var all = document.querySelectorAll('div, section, article, li, span, dd, figure');
-            for (var i = 0; i < all.length && i < 500; i++) {
-                var el = all[i];
-                var rect = el.getBoundingClientRect();
-                if (rect.width < 50 || rect.height < 20) continue;
-                try { if (getComputedStyle(el).cursor !== 'pointer') continue; } catch { continue; }
-                var t = (el.innerText || '').trim();
-                if (t && (t === text || t.includes(text))) {
-                    el.scrollIntoView({block: 'center'});
-                    rect = el.getBoundingClientRect();
-                    return {found: true, x: rect.left + rect.width/2, y: rect.top + rect.height/2,
-                            text: t.slice(0, 100), tag: el.tagName};
-                }
-            }
-            return {found: false};
-        }""", text)
+
+        if not self._last_elements:
+            raise RuntimeError(
+                f"click_by_text('{text}'): no observe() snapshot cached. "
+                "Call observe() first so the element list is available."
+            )
+
+        # Search cached elements from last observe()
+        matched = None
+        for el in self._last_elements:
+            el_text = (el.get("text") or "").strip()
+            if not el_text:
+                continue
+            if text == el_text or text in el_text or el_text in text:
+                matched = el
+                break
+
+        if not matched:
+            raise RuntimeError(
+                f"No element with text '{text}' found in snapshot. "
+                f"Searched {len(self._last_elements)} elements. "
+                "Run observe() first and use text exactly as shown in the snapshot."
+            )
+
+        selector = matched["selector"]
+
+        # Scroll into view and get fresh coordinates (post-scroll rect)
+        info = await page.evaluate("""(selector) => {
+            var el = document.querySelector(selector);
+            if (!el) return {found: false};
+            el.scrollIntoView({block: 'center'});
+            var rect = el.getBoundingClientRect();
+            return {found: true, x: rect.left + rect.width/2, y: rect.top + rect.height/2,
+                    text: (el.innerText || '').trim().slice(0, 100), tag: el.tagName};
+        }""", selector)
         if not info.get("found"):
-            raise RuntimeError(f"No clickable element with text '{text}' found on page")
+            raise RuntimeError(
+                f"Element found in snapshot but selector '{selector}' "
+                "no longer matches a DOM element. Page may have changed."
+            )
+
         await self.click_at(info["x"], info["y"])
         await self._maybe_switch_to_new_tab(n_pages, before_url)
-        return info
+        return {**info, "selector": selector, "snapshot_text": matched.get("text", "")}
 
     async def fill_cdp(self, locator: Any, text: str) -> None:
         """Fill a contenteditable element using CDP Input.insertText.
@@ -629,6 +617,7 @@ class BrowserTool:
         snapshot_text = result.get("snapshot", "")
         elements = result.get("elements", [])
         modals = result.get("modals", [])
+        self._last_elements = elements  # cache for click_by_text
 
         # Build compatibility fields so downstream code (human_checkpoint,
         # executor, agent, planner) works without changes.
