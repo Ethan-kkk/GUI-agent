@@ -153,7 +153,8 @@ _SNAPSHOT_JS = r"""
     if (hm) {
       var t = (el.innerText || '').trim().slice(0, 200);
       if (t) addLine('#'.repeat(parseInt(hm[1])) + ' ' + t, depth);
-      return;
+      if (!hasInteractiveDescendant(el)) return;
+      // Continue walking children so <a> inside <h2> etc. are captured
     }
 
     var d = desc(el);
