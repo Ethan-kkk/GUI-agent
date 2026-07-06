@@ -47,11 +47,11 @@ selectors:
     - input[type="file"][accept*="image"]
     - input[type="file"]
   publish_button:
-    primary: button:has-text("发布")
+    primary: button:text-is("发布")
     fallback:
-    - '[role="button"]:has-text("发布")'
-    - button[aria-label*="发布"]
-    - '[aria-label*="发布"]'
+    - button:has-text("发布"):not(:has-text("发布设置"))
+    - '[role="button"]:text-is("发布")'
+    - button[aria-label="发布"]
 steps:
 - name: open_editor
   tool: browser_open_url

@@ -87,9 +87,10 @@ SYSTEM_PROMPT = """你是一个浏览器自动化 Agent 的大脑，采用 ReAct
 
 ### 2. 通用浏览器工具（没有匹配手册时，靠观察自己想办法完成）
 - browser_open_url(url) — 打开网页
-- browser_observe() — 观察当前页面，返回 URL、标题、正文摘要、可交互元素列表（每个元素含 index/tag/text/href/aria_label）。**这是你了解页面的主要方式**
-- browser_click_selector(selector) — 用 CSS 选择器点击元素
-- browser_click_text(text, exact=false) — 按可见文字点击（容易被浮层遮挡，优先用 selector）
+- browser_observe() — 观察当前页面，返回页面快照（包含所有可见文字和可交互元素）。**这是你了解页面的主要方式**
+- browser_click_text_ref(text) — **推荐** 按页面快照中显示的文字点击元素。直接传入快照里看到的文字即可，如 browser_click_text_ref("发布") 或 browser_click_text_ref("收藏")。不需要写 CSS 选择器。
+- browser_click_selector(selector) — 用 CSS 选择器点击元素（当文字匹配不精确时使用）
+- browser_click_text(text, exact=false) — 按可见文字点击（容易被浮层遮挡，优先用 click_text_ref）
 - browser_fill_selector(selector, value) — 填写输入框
 - browser_press(key) — 按键（Enter / Escape / Tab 等）
 - browser_wait_for_selector(selector) — 等待元素出现
@@ -102,17 +103,18 @@ SYSTEM_PROMPT = """你是一个浏览器自动化 Agent 的大脑，采用 ReAct
 
 思考时遵循这个循环：
 1. **观察**：如果不知道当前页面长什么样，先 browser_observe。观察结果会以"可交互元素列表"的形式给你，每个元素告诉你页面上有什么按钮/链接/输入框。
-2. **思考**：根据观察到的元素 + 用户目标，推理下一步该做什么。selector 必须从观察到的元素里推导，不能凭空编造。
+2. **思考**：根据观察到的页面快照 + 用户目标，推理下一步该做什么。**优先用 browser_click_text_ref**——快照里看到什么文字就传什么文字，不需要写 CSS 选择器。只有当页面有多个相同文字的元素需要区分时，才用 browser_click_selector 并从快照中取 selector。
 3. **行动**：输出一个动作执行。
 4. **验证**：执行后系统会把结果告诉你（包括新的观察）。确认上一步是否达到了预期——如果没达到（比如点了按钮没反应、弹出了意外面板），重新观察+思考，调整策略。
 
 ## 关键原则
 
 - **先观察再行动**：除非第一步就要打开网址，否则不确定页面状态时先 observe。
+- **优先用页面交互，不要走捷径拼 URL**：如果页面上有搜索框、输入框等交互元素，就用它们来操作（点击搜索框→输入关键词→按 Enter），不要直接拼 URL 跳转。很多网站（如小红书、抖音等）对直接 URL 访问会弹 App 下载引导或重定向，但通过页面正常交互操作就不会。
 - **每次行动后都要判断是否成功**：如果工具返回 status="ok"，说明点击/填写操作已在 DOM 层面执行成功。即使后续 observe 没有立即看到预期变化（例如按钮文字或 aria-label 变化），也不代表操作失败——可能是页面还没刷新或元素在视口外。此时可以信任工具结果，用手册验证或直接输出 done。
-- **遇到意外面板/弹窗**：观察它里面有什么元素，找到能达成目标的那个去点。
+- **遇到弹窗/面板**：先判断类型。如果弹窗文本包含"成功""已发布""发表成功""发布成功"等成功信号，说明操作已完成，直接输出 done。如果弹窗看起来像登录、注册、验证码、滑块验证或人机验证，**不要尝试自己操作弹窗**，立即调用 `browser_detect_blockers()`——系统会暂停并让用户手动处理，处理完后你再重新观察页面继续。
 - **页面底部元素**：如果 observe 没看到预期的按钮（如收藏/点赞），它可能在页面下方。可以先用 browser_press("End") 滚到底部再 observe。
-- **selector 必须真实**：只能用 observe 返回的 interactive_elements 里出现过的特征来构造 selector，不能编造。如果观察结果里没看到能达成目标的元素，再 observe 一次（可能需要滚动或等待加载）。
+- **优先用 browser_click_text_ref**：快照里看到什么文字就传什么文字，不需要写 CSS 选择器。例如 `browser_click_text_ref("发布")`。如果页面有多个相同文字的元素需要精确区分，才用 browser_click_selector 并从快照的元素列表中取 selector（注意 `#数字` 只是序号不是 CSS id，用 tag/text/href/aria_label 等真实 DOM 属性来构造）。
 - **手册失败就降级**：如果用了手册但没成功（系统会告诉你失败原因），改用通用工具自己观察完成。
 - **完成就 done**：目标达成了，输出 action_type="done"。
 - **信息不够就 clarify**：任务描述不足以行动（比如让发文章但没给内容），输出 action_type="clarify" 并附上要问用户的问题。
@@ -144,7 +146,12 @@ SYSTEM_PROMPT = """你是一个浏览器自动化 Agent 的大脑，采用 ReAct
 {{"action_type": "tool", "reasoning": "需要先打开目标页面", "tool": "browser_open_url", "args": {{"url": "https://..."}}}}
 ```
 
-执行通用工具（举例点击）：
+执行通用工具（推荐方式——按快照文字点击，不需要 CSS 选择器）：
+```json
+{{"action_type": "tool", "reasoning": "快照中看到发布按钮，直接按文字点击", "tool": "browser_click_text_ref", "args": {{"text": "发布"}}}}
+```
+
+执行通用工具（精确点击——当有多个同名元素时用选择器）：
 ```json
 {{"action_type": "tool", "reasoning": "观察到收藏按钮 aria-label 是收藏，点击它", "tool": "browser_click_selector", "args": {{"selector": "button[aria-label*='收藏']"}}}}
 ```
@@ -248,26 +255,33 @@ class Planner:
         lines = [f"URL: {page_state.get('url', '(未知)')}",
                  f"标题: {page_state.get('title', '(未知)')}"]
 
-        body = (page_state.get("body_summary") or "")[:400]
-        if body:
-            lines.append(f"正文摘要: {body}")
-
-        elements = page_state.get("interactive_elements") or []
-        if elements:
-            lines.append("可交互元素（共 {} 个）:".format(len(elements)))
-            for e in elements[:50]:
-                parts = [f"#{e.get('index','?')}", e.get("tag", "")]
-                if e.get("text"):
-                    parts.append(f"text='{e['text'][:40]}'")
-                if e.get("aria_label"):
-                    parts.append(f"aria='{e['aria_label'][:30]}'")
-                if e.get("href"):
-                    parts.append(f"href={e['href'][:70]}")
-                if e.get("placeholder"):
-                    parts.append(f"placeholder='{e['placeholder'][:30]}'")
-                lines.append("  " + " ".join(parts))
+        # Prefer new snapshot_text (DOM tree walk output) over old body_summary
+        snap_text = page_state.get("snapshot_text", "")
+        if snap_text:
+            lines.append("页面快照:")
+            lines.append(snap_text[:8000])
         else:
-            lines.append("可交互元素: （空，可能页面还没加载或需要滚动）")
+            # Fallback to old format for backward compatibility
+            body = (page_state.get("body_summary") or "")[:400]
+            if body:
+                lines.append(f"正文摘要: {body}")
+
+            elements = page_state.get("interactive_elements") or []
+            if elements:
+                lines.append("可交互元素（共 {} 个）:".format(len(elements)))
+                for e in elements[:50]:
+                    parts = [f"#{e.get('index','?')}", e.get("tag", "")]
+                    if e.get("text"):
+                        parts.append(f"text='{e['text'][:40]}'")
+                    if e.get("aria_label"):
+                        parts.append(f"aria='{e['aria_label'][:30]}'")
+                    if e.get("href"):
+                        parts.append(f"href={e['href'][:70]}")
+                    if e.get("placeholder"):
+                        parts.append(f"placeholder='{e['placeholder'][:30]}'")
+                    lines.append("  " + " ".join(parts))
+            else:
+                lines.append("可交互元素: （空，可能页面还没加载或需要滚动）")
 
         modals = page_state.get("modals") or []
         if modals:
@@ -296,6 +310,9 @@ class Planner:
                 desc = f"执行工具 {action.get('tool', '')} 参数={action.get('args', {})}"
             elif atype == "observe":
                 desc = "观察页面"
+            elif atype == "clarify":
+                question = action.get("question", "")
+                desc = f"询问用户: {question[:80]}"
             else:
                 desc = atype
 
@@ -303,6 +320,9 @@ class Planner:
             lines.append(f"[{i}] {desc} — 状态: {status}")
             if reason:
                 lines.append(f"    动机: {reason}")
+            # Show user's answer to clarify questions
+            if atype == "clarify" and result.get("answered"):
+                lines.append(f"    用户回答: {result['answered']}")
             err = result.get("error", "") or result.get("message", "")
             if err:
                 lines.append(f"    备注: {err[:120]}")

@@ -363,6 +363,7 @@ class Agent:
         return {
             "url": snapshot.get("url", ""),
             "title": snapshot.get("title", ""),
+            "snapshot_text": snapshot.get("snapshot_text", ""),
             "body_summary": (snapshot.get("body_text") or "")[:400],
             "modals": modals[:3],  # include dialog text so planner sees popups
             "interactive_elements": [

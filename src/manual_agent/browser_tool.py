@@ -6,6 +6,220 @@ from typing import Any
 
 from manual_agent.human_checkpoint import detect_human_blocker
 
+# ---------------------------------------------------------------------------
+# DOM-tree-walk snapshot JS (adapted from browser-relay/server/snapshot.js)
+#
+# Walks the entire visible DOM recursively instead of querySelectorAll.
+# Assigns data-sr-id to interactive/clickable elements and returns both
+# a human-readable snapshot text and a structured elements array.
+# ---------------------------------------------------------------------------
+_SNAPSHOT_JS = r"""
+(params) => {
+  var maxLen = params.maxLen || 100000;
+  var counter = 0;
+  var elements = [];
+
+  var INTERACTIVE = {'A':1,'BUTTON':1,'INPUT':1,'SELECT':1,'TEXTAREA':1,'DETAILS':1,'SUMMARY':1};
+  var SKIP = {'SCRIPT':1,'STYLE':1,'NOSCRIPT':1,'SVG':1,'PATH':1,'TEMPLATE':1,'IFRAME':1,'OBJECT':1,'EMBED':1};
+  var BLOCK = {'DIV':1,'P':1,'H1':1,'H2':1,'H3':1,'H4':1,'H5':1,'H6':1,'UL':1,'OL':1,'LI':1,'TABLE':1,'TR':1,'SECTION':1,'ARTICLE':1,'NAV':1,'HEADER':1,'FOOTER':1,'MAIN':1,'ASIDE':1,'FORM':1,'BLOCKQUOTE':1,'PRE':1,'HR':1,'BR':1,'DL':1,'DT':1,'DD':1,'FIGURE':1,'FIGCAPTION':1,'ADDRESS':1};
+
+  function isVisible(el) {
+    if (!el.offsetParent && el.tagName !== 'BODY' && el.tagName !== 'HTML') {
+      var s = getComputedStyle(el);
+      if (s.display === 'none' || s.visibility === 'hidden') return false;
+      if (s.position !== 'fixed' && s.position !== 'sticky') return false;
+    }
+    if (el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.hasAttribute('hidden')) return false;
+    return true;
+  }
+
+  function buildSelector(el) {
+    if (el.id) return '#' + CSS.escape(el.id);
+    var tid = el.getAttribute('data-testid');
+    if (tid) return '[data-testid="' + tid + '"]';
+    var nm = el.getAttribute('name');
+    var tag = el.tagName;
+    if (nm && (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'))
+      return tag.toLowerCase() + '[name="' + nm + '"]';
+    var srId = el.getAttribute('data-sr-id');
+    if (srId) return '[data-sr-id="' + srId + '"]';
+    return null;
+  }
+
+  function registerElement(el) {
+    var id = counter++;
+    el.setAttribute('data-sr-id', id);
+    var rect = el.getBoundingClientRect();
+    var text = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('alt') || '').trim();
+    elements.push({
+      id: id,
+      tag: el.tagName,
+      text: text.slice(0, 120),
+      selector: buildSelector(el),
+      rect: { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height) },
+      role: el.getAttribute('role'),
+      aria_label: el.getAttribute('aria-label'),
+      href: el.tagName === 'A' ? (el.getAttribute('href') || '') : '',
+      placeholder: el.getAttribute('placeholder')
+    });
+    return id;
+  }
+
+  function desc(el) {
+    var tag = el.tagName;
+    if (tag === 'A') {
+      var href = el.getAttribute('href') || '';
+      var t = (el.innerText || '').trim().slice(0, 120);
+      return '[link' + (t ? ' "' + t + '"' : '') + (href ? ' href="' + href + '"' : '') + ']';
+    }
+    if (tag === 'BUTTON' || el.getAttribute('role') === 'button') {
+      var t = (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 80);
+      return '[button' + (t ? ' "' + t + '"' : '') + ']';
+    }
+    if (tag === 'INPUT') {
+      var tp = el.getAttribute('type') || 'text';
+      var nm = el.getAttribute('name') || '';
+      var ph = el.getAttribute('placeholder') || '';
+      var lb = el.getAttribute('aria-label') || '';
+      var v = (el.value || '').slice(0, 80);
+      var d = '[input type=' + tp;
+      if (nm) d += ' name="' + nm + '"';
+      if (ph) d += ' placeholder="' + ph + '"';
+      if (lb) d += ' label="' + lb + '"';
+      if (v) d += ' value="' + v + '"';
+      return d + ']';
+    }
+    if (tag === 'TEXTAREA') {
+      var nm = el.getAttribute('name') || '';
+      var ph = el.getAttribute('placeholder') || '';
+      var v = (el.value || '').slice(0, 200);
+      var d = '[textarea';
+      if (nm) d += ' name="' + nm + '"';
+      if (ph) d += ' placeholder="' + ph + '"';
+      if (v) d += ' value="' + v + '"';
+      return d + ']';
+    }
+    if (tag === 'SELECT') {
+      var nm = el.getAttribute('name') || '';
+      var sel = el.options && el.selectedIndex >= 0 ? (el.options[el.selectedIndex].text || '').slice(0, 60) : '';
+      var d = '[select';
+      if (nm) d += ' name="' + nm + '"';
+      if (sel) d += ' selected="' + sel + '"';
+      return d + ']';
+    }
+    if (tag === 'IMG') {
+      var alt = el.getAttribute('alt') || '';
+      return alt ? '[image "' + alt.slice(0, 100) + '"]' : '[image]';
+    }
+    return null;
+  }
+
+  var lines = [];
+  var totalLen = 0;
+  var truncated = false;
+
+  function addLine(text, indent) {
+    if (truncated) return;
+    var line = '  '.repeat(indent) + text;
+    totalLen += line.length + 1;
+    if (totalLen > maxLen) { truncated = true; return; }
+    lines.push(line);
+  }
+
+  function hasInteractiveDescendant(el) {
+    var ch = el.children;
+    for (var i = 0; i < ch.length; i++) {
+      if (INTERACTIVE[ch[i].tagName]) return true;
+      if (ch[i].children.length > 0 && hasInteractiveDescendant(ch[i])) return true;
+    }
+    return false;
+  }
+
+  function walk(node, depth) {
+    if (truncated) return;
+    if (node.nodeType === 3) {
+      var t = node.textContent.trim();
+      if (t) addLine(t, depth);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    var el = node;
+    var tag = el.tagName;
+    if (SKIP[tag]) return;
+    if (!isVisible(el)) return;
+
+    var hm = tag.match(/^H([1-6])$/);
+    if (hm) {
+      var t = (el.innerText || '').trim().slice(0, 200);
+      if (t) addLine('#'.repeat(parseInt(hm[1])) + ' ' + t, depth);
+      return;
+    }
+
+    var d = desc(el);
+    if (d) {
+      registerElement(el);
+      addLine(d, depth);
+      if (tag === 'A' || tag === 'BUTTON') return;
+    }
+
+    if (BLOCK[tag] && !INTERACTIVE[tag] && !d) {
+      try {
+        if (getComputedStyle(el).cursor === 'pointer' && !hasInteractiveDescendant(el)) {
+          registerElement(el);
+          var t = (el.innerText || '').trim().slice(0, 80);
+          if (t) addLine('[clickable "' + t + '"]', depth);
+          return;
+        }
+      } catch(e) {}
+    }
+
+    var cd = d ? depth + 1 : depth;
+
+    if (tag === 'LI') {
+      var t = '';
+      for (var i = 0; i < el.childNodes.length; i++) {
+        if (el.childNodes[i].nodeType === 3) t += el.childNodes[i].textContent;
+      }
+      t = t.trim();
+      if (t) addLine('- ' + t.slice(0, 200), depth);
+      for (var i = 0; i < el.children.length; i++) walk(el.children[i], depth + 1);
+      return;
+    }
+
+    if (tag === 'TR') {
+      var cells = [];
+      for (var i = 0; i < el.children.length; i++)
+        cells.push((el.children[i].innerText || '').trim().slice(0, 100));
+      if (cells.some(function(c){ return c; })) addLine('| ' + cells.join(' | ') + ' |', depth);
+      return;
+    }
+
+    for (var i = 0; i < el.childNodes.length; i++) walk(el.childNodes[i], cd);
+  }
+
+  walk(document.body, 0);
+
+  var modals = [];
+  try {
+    var modalEls = document.querySelectorAll('.Modal-content,[role="dialog"],.Modal');
+    for (var i = 0; i < modalEls.length && modals.length < 3; i++) {
+      var m = modalEls[i];
+      if (m.getBoundingClientRect().width > 0) {
+        modals.push((m.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 500));
+      }
+    }
+  } catch(e) {}
+
+  return JSON.stringify({
+    snapshot: lines.join('\n'),
+    elements: elements,
+    modals: modals,
+    truncated: truncated
+  });
+}
+"""
+
 
 @dataclass(slots=True)
 class BrowserToolConfig:
@@ -25,6 +239,9 @@ class BrowserTool:
         self._browser: Any = None
         self.context: Any = None
         self.page: Any = None
+        self._cdp_session: Any = None
+        from manual_agent.logger import setup_logger
+        self.logger = setup_logger(__name__)
 
     async def start(self) -> None:
         if self.context:
@@ -55,6 +272,7 @@ class BrowserTool:
         self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
 
     async def close(self) -> None:
+        self._cdp_session = None
         if self.context:
             await self.context.close()
             self.context = None
@@ -73,6 +291,7 @@ class BrowserTool:
         timeout_ms: int | None = None,
     ) -> str:
         page = self._ensure_page()
+        self._cdp_session = None  # CDP session is bound to a specific page
         await page.goto(
             url,
             wait_until=wait_until,
@@ -84,7 +303,11 @@ class BrowserTool:
         page = self._ensure_page()
         n_pages = len(self.context.pages)
         before_url = page.url
-        await page.locator(selector).first.click(timeout=timeout_ms or self.config.default_timeout_ms)
+        try:
+            await page.locator(selector).first.click(timeout=timeout_ms or self.config.default_timeout_ms)
+        except Exception:
+            self.logger.info(f"Playwright click failed for {selector}, falling back to CDP click")
+            await self.click_element(selector)
         await self._maybe_switch_to_new_tab(n_pages, before_url)
 
     async def click_text(self, text: str, exact: bool = False, timeout_ms: int | None = None) -> None:
@@ -120,9 +343,159 @@ class BrowserTool:
                 await p.wait_for_load_state("domcontentloaded", timeout=5000)
                 return
 
+    # -- CDP (Chrome DevTools Protocol) helpers ----------------------------------
+    # Used for coordinate-based clicks that bypass Playwright actionability checks
+    # (modal backdrops) and for fast text insertion via Input.insertText.
+
+    async def _get_cdp(self) -> Any:
+        """Return a CDP session, creating one lazily if needed."""
+        if not self._cdp_session:
+            self._cdp_session = await self.context.new_cdp_session(self.page)
+        return self._cdp_session
+
+    async def click_at(self, x: float, y: float) -> None:
+        """Dispatch a real mouse click at viewport coordinates via CDP.
+
+        This bypasses Playwright's actionability checks, so modal overlays and
+        backdrops cannot block the click.  Coordinates come from
+        getBoundingClientRect() (viewport-relative).
+        """
+        cdp = await self._get_cdp()
+        xi, yi = round(x), round(y)
+        await cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": xi, "y": yi})
+        await cdp.send("Input.dispatchMouseEvent", {"type": "mousePressed", "x": xi, "y": yi, "button": "left", "clickCount": 1})
+        await cdp.send("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": xi, "y": yi, "button": "left", "clickCount": 1})
+
+    async def js_click(self, selector: str) -> dict[str, Any]:
+        """Click an element by triggering its DOM click() method via JS.
+
+        This is more reliable than CDP Input.dispatchMouseEvent for SPA
+        frameworks (React, Vue) because el.click() dispatches standard DOM
+        events that framework event delegation systems always catch.
+        """
+        page = self._ensure_page()
+        info = await page.evaluate("""(selector) => {
+            var el = document.querySelector(selector);
+            if (!el) return {found: false};
+            el.scrollIntoView({block: 'center'});
+            var rect = el.getBoundingClientRect();
+            el.click();
+            return {found: true, x: rect.left + rect.width/2, y: rect.top + rect.height/2,
+                    text: (el.innerText || '').trim().slice(0, 100), tag: el.tagName};
+        }""", selector)
+        if not info.get("found"):
+            raise RuntimeError(f"Element not found: {selector}")
+        return info
+
+    async def click_element(self, selector: str) -> dict[str, Any]:
+        """Find an element by CSS selector, scroll it into view, and click via JS el.click().
+
+        Returns dict with found, x, y, text keys.
+        """
+        page = self._ensure_page()
+        n_pages = len(self.context.pages)
+        before_url = page.url
+        info = await page.evaluate("""(selector) => {
+            var el = document.querySelector(selector);
+            if (!el) return {found: false};
+            el.scrollIntoView({block: 'center'});
+            var rect = el.getBoundingClientRect();
+            el.click();
+            return {found: true, x: rect.left + rect.width/2, y: rect.top + rect.height/2,
+                    text: (el.innerText || '').trim().slice(0, 100)};
+        }""", selector)
+        if not info.get("found"):
+            raise RuntimeError(f"Element not found: {selector}")
+        await self._maybe_switch_to_new_tab(n_pages, before_url)
+        return info
+
+    async def click_by_text(self, text: str) -> dict[str, Any]:
+        """Find an interactive element by visible text and click it via JS el.click().
+
+        Uses DOM click() instead of CDP Input.dispatchMouseEvent because SPA
+        frameworks (React/Vue) use event delegation that may not catch raw CDP
+        mouse events.  el.click() dispatches standard DOM events that always work.
+
+        Searches interactive elements first, then cursor:pointer elements.
+        """
+        page = self._ensure_page()
+        n_pages = len(self.context.pages)
+        before_url = page.url
+        info = await page.evaluate("""(text) => {
+            var candidates = document.querySelectorAll(
+                'a, button, [role="button"], [role="link"], [role="tab"], [role="menuitem"],'
+                + ' [onclick], [contenteditable="true"], input[type="submit"], input[type="button"]'
+            );
+            for (var el of candidates) {
+                var rect = el.getBoundingClientRect();
+                if (rect.width === 0 || rect.height === 0) continue;
+                var t = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim();
+                if (t === text || t.includes(text)) {
+                    el.scrollIntoView({block: 'center'});
+                    rect = el.getBoundingClientRect();
+                    el.click();
+                    return {found: true, x: rect.left + rect.width/2, y: rect.top + rect.height/2,
+                            text: t.slice(0, 100), tag: el.tagName};
+                }
+            }
+            // Fallback: cursor:pointer elements (SPA cards etc.)
+            var all = document.querySelectorAll('div, section, article, li, span, dd, figure');
+            for (var i = 0; i < all.length && i < 500; i++) {
+                var el = all[i];
+                var rect = el.getBoundingClientRect();
+                if (rect.width < 50 || rect.height < 20) continue;
+                try { if (getComputedStyle(el).cursor !== 'pointer') continue; } catch { continue; }
+                var t = (el.innerText || '').trim();
+                if (t && (t === text || t.includes(text))) {
+                    el.scrollIntoView({block: 'center'});
+                    rect = el.getBoundingClientRect();
+                    el.click();
+                    return {found: true, x: rect.left + rect.width/2, y: rect.top + rect.height/2,
+                            text: t.slice(0, 100), tag: el.tagName};
+                }
+            }
+            return {found: false};
+        }""", text)
+        if not info.get("found"):
+            raise RuntimeError(f"No clickable element with text '{text}' found on page")
+        await self._maybe_switch_to_new_tab(n_pages, before_url)
+        return info
+
+    async def fill_cdp(self, locator: Any, text: str) -> None:
+        """Fill a contenteditable element using CDP Input.insertText.
+
+        Much faster than keyboard.type(delay=20) and triggers proper state
+        updates in Draft.js / ProseMirror style editors.
+        """
+        await locator.click(timeout=5000)
+        cdp = await self._get_cdp()
+        # Ctrl+A (select all) then Backspace (clear)
+        await cdp.send("Input.dispatchKeyEvent", {"type": "keyDown", "key": "a", "code": "KeyA", "modifiers": 2})
+        await cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", "key": "a", "code": "KeyA", "modifiers": 2})
+        await cdp.send("Input.dispatchKeyEvent", {"type": "keyDown", "key": "Backspace", "code": "Backspace"})
+        await cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", "key": "Backspace", "code": "Backspace"})
+        # Insert all text at once
+        await cdp.send("Input.insertText", {"text": text})
+
+    # -- End CDP helpers ---------------------------------------------------------
+
     async def fill(self, selector: str, text: str, timeout_ms: int | None = None) -> None:
         page = self._ensure_page()
-        await page.locator(selector).first.fill(text, timeout=timeout_ms or self.config.default_timeout_ms)
+        locator = page.locator(selector).first
+        timeout = timeout_ms or self.config.default_timeout_ms
+        # Draft.js / contenteditable: fill() doesn't update internal state,
+        # so publish buttons think the editor is empty. Use keyboard.type() instead.
+        is_ce = False
+        try:
+            is_ce = await locator.evaluate(
+                "el => el.contentEditable === 'true' || el.isContentEditable"
+            )
+        except Exception:
+            pass
+        if is_ce:
+            await self.fill_cdp(locator, text)
+        else:
+            await locator.fill(text, timeout=timeout)
 
     async def press(self, key: str) -> None:
         page = self._ensure_page()
@@ -237,67 +610,49 @@ class BrowserTool:
         return target_path
 
     async def observe(self, max_text_chars: int = 1200, max_elements: int = 40) -> dict[str, Any]:
-        """Return a compact DOM-derived page state for planners and logs."""
+        """Return a compact DOM-derived page state for planners and logs.
+
+        Uses a recursive DOM tree walk (adapted from browser-relay) instead of
+        querySelectorAll, so SPA clickable divs and other non-standard interactive
+        elements are captured.
+        """
         page = self._ensure_page()
-        snapshot = await page.evaluate(
-            """
-            ({ maxTextChars, maxElements }) => {
-              const clean = (value) => (value || "").replace(/\\s+/g, " ").trim();
-              const elementSummary = (element, index) => {
-                const rect = element.getBoundingClientRect();
-                const text = clean(
-                  element.innerText ||
-                  element.value ||
-                  element.getAttribute("aria-label") ||
-                  element.getAttribute("placeholder") ||
-                  element.getAttribute("title") ||
-                  ""
-                );
-                return {
-                  index,
-                  tag: element.tagName.toLowerCase(),
-                  text: text.slice(0, 80),
-                  role: element.getAttribute("role"),
-                  aria_label: element.getAttribute("aria-label"),
-                  placeholder: element.getAttribute("placeholder"),
-                  title: element.getAttribute("title"),
-                  disabled: Boolean(element.disabled || element.getAttribute("aria-disabled") === "true"),
-                  href: element.getAttribute("href") || element.href || "",
-                  visible: rect.width > 0 && rect.height > 0,
-                };
-              };
-              const candidates = Array.from(
-                document.querySelectorAll(
-                  "a,button,input,textarea,[contenteditable='true'],[role='button'],[role='textbox']"
-                )
-              )
-                .filter((element) => {
-                  const rect = element.getBoundingClientRect();
-                  return rect.width > 0 && rect.height > 0;
-                })
-                .slice(0, maxElements)
-                .map(elementSummary);
-              const modalCandidates = Array.from(
-                document.querySelectorAll(".Modal-content,[role='dialog'],.Modal")
-              )
-                .filter((element) => {
-                  const rect = element.getBoundingClientRect();
-                  return rect.width > 0 && rect.height > 0;
-                })
-                .slice(0, 3)
-                .map((element) => clean(element.innerText).slice(0, 500));
-              return {
-                url: location.href,
-                title: document.title,
-                body_text: clean(document.body.innerText).slice(0, maxTextChars),
-                interactive_elements: candidates,
-                modals: modalCandidates,
-              };
-            }
-            """,
-            {"maxTextChars": max_text_chars, "maxElements": max_elements},
-        )
-        return snapshot
+        raw = await page.evaluate(_SNAPSHOT_JS, {"maxLen": 100000})
+        import json
+        result = json.loads(raw)
+
+        snapshot_text = result.get("snapshot", "")
+        elements = result.get("elements", [])
+        modals = result.get("modals", [])
+
+        # Build compatibility fields so downstream code (human_checkpoint,
+        # executor, agent, planner) works without changes.
+        body_text = snapshot_text[:max_text_chars]
+        interactive_elements = []
+        for e in elements[:max_elements]:
+            interactive_elements.append({
+                "index": e.get("id", 0),
+                "tag": (e.get("tag") or "").lower(),
+                "text": (e.get("text") or "")[:80],
+                "role": e.get("role"),
+                "aria_label": e.get("aria_label"),
+                "placeholder": e.get("placeholder"),
+                "title": None,
+                "disabled": False,
+                "href": e.get("href", ""),
+                "visible": True,
+            })
+
+        return {
+            "url": page.url,
+            "title": await page.title(),
+            "snapshot_text": snapshot_text,
+            "elements": elements,
+            # Compat fields (same shape as before the refactoring)
+            "body_text": body_text,
+            "interactive_elements": interactive_elements,
+            "modals": modals,
+        }
 
     async def detect_blockers(
         self,
@@ -314,6 +669,10 @@ class BrowserTool:
             "title": snapshot.get("title"),
             "modals": snapshot.get("modals"),
         }
+        self.logger.info(
+            f"detect_blockers: needs_human={result.needs_human}, "
+            f"category={result.category}, matched={result.matched_texts}"
+        )
         return data
 
     def _ensure_page(self) -> Any:

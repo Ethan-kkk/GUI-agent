@@ -19,6 +19,7 @@ SUPPORTED_MANUAL_TOOLS = {
     "browser_observe",
     "browser_click_selector",
     "browser_click_text",
+    "browser_click_text_ref",
     "browser_fill_selector",
     "browser_press",
     "browser_wait_for_selector",
@@ -347,6 +348,13 @@ class ManualRunner:
             exact = bool(step.get("exact", False))
             await self.browser.click_text(str(text), exact=exact, timeout_ms=self._interaction_timeout_ms(step))
             return {"selector_used": f"get_by_text:{text}", "exact": exact}
+
+        if tool_name == "browser_click_text_ref":
+            text = self._step_arg(step, context, "text", "text_template")
+            if not text:
+                raise ValueError(f"browser_click_text_ref step missing text: {step.get('name')}")
+            info = await self.browser.click_by_text(str(text))
+            return {"selector_used": f"text_ref:{text}", "element_info": info}
 
         if tool_name == "browser_fill_selector":
             selector, locator, fallback_index = await self._resolve_locator(manual, step, context)
@@ -745,6 +753,22 @@ class ManualRunner:
         return elements
 
     async def _set_text(self, locator: Any, text: str, step: dict[str, Any]) -> None:
+        # Check if target is a contenteditable element (e.g. Draft.js editors).
+        # fill() works for <input>/<textarea> but doesn't update Draft.js internal
+        # state, causing publish buttons to think the editor is empty.
+        # keyboard.type() fires real key events that Draft.js listens to.
+        is_ce = False
+        try:
+            is_ce = await locator.evaluate(
+                "el => el.contentEditable === 'true' || el.isContentEditable"
+            )
+        except Exception:
+            pass
+
+        if is_ce:
+            await self.browser.fill_cdp(locator, text)
+            return
+
         try:
             await locator.fill(text, timeout=self._interaction_timeout_ms(step))
             return

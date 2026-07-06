@@ -140,8 +140,8 @@ class Executor:
                 trace = self._result_to_trace(result)
                 # Auto-observe after side-effect tools so planner sees fresh state
                 if action.tool in ("browser_open_url", "browser_click_selector",
-                                   "browser_click_text", "browser_press",
-                                   "browser_fill_selector"):
+                                   "browser_click_text", "browser_click_text_ref",
+                                   "browser_press", "browser_fill_selector"):
                     import asyncio
                     await asyncio.sleep(0.3)  # let animations/transitions settle
                     try:
@@ -328,7 +328,7 @@ class Executor:
         elif tool_name == "browser_observe":
             snapshot = await self.browser.observe(
                 max_text_chars=args.get("max_text_chars", 1200),
-                max_elements=args.get("max_elements", 40),
+                max_elements=args.get("max_elements", 60),
             )
             return ExecutionResult(
                 status=StepStatus.OK,
@@ -343,6 +343,15 @@ class Executor:
                 status=StepStatus.OK,
                 metadata={"selector_used": f"get_by_text:{text}"},
                 selectors_used=[f"get_by_text:{text}"],
+            )
+
+        elif tool_name == "browser_click_text_ref":
+            text = args.get("text", "")
+            info = await self.browser.click_by_text(text)
+            return ExecutionResult(
+                status=StepStatus.OK,
+                metadata={"clicked_text": text, "element_info": info},
+                selectors_used=[f"text_ref:{text}"],
             )
 
         elif tool_name == "browser_click_selector":

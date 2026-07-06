@@ -33,9 +33,25 @@ LOGIN_KEYWORDS = [
     "登录后",
     "登录/注册",
     "注册/登录",
+    "登录探索",
+    "登录查看",
+    "登录后才能",
     "sign in",
     "log in",
     "please login",
+]
+
+# App download / redirect popups that block normal page interaction.
+# Common on mobile-first sites (Xiaohongshu, Douyin, etc.) when accessed via desktop.
+APP_REDIRECT_KEYWORDS = [
+    "打开App",
+    "打开看看",
+    "下载App",
+    "App内打开",
+    "在App中查看",
+    "在App内",
+    "去App",
+    "app内打开",
 ]
 
 
@@ -76,6 +92,16 @@ def detect_human_blocker(
             category="login",
             matched_texts=matched_login,
             resume_hint="请在当前浏览器中完成登录，然后重新调用 manual_run 继续。",
+        )
+
+    matched_app_redirect = _matched_keywords(text, APP_REDIRECT_KEYWORDS)
+    if matched_app_redirect:
+        return HumanBlockerResult(
+            needs_human=True,
+            reason="app_redirect_popup",
+            category="app_redirect",
+            matched_texts=matched_app_redirect,
+            resume_hint="页面弹出了 App 下载/打开引导弹窗，请在浏览器中手动关闭弹窗或绕过，然后重新调用 manual_run 继续。",
         )
 
     return HumanBlockerResult(needs_human=False)
