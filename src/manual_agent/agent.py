@@ -380,9 +380,22 @@ class Agent:
         }
 
     def _is_stuck(self, ctx: AgentContext) -> bool:
-        """True if the last 3 errors are identical — avoids infinite retry."""
+        """True if the agent is stuck: same error 3x, or 3+ consecutive observes with no change."""
+        # Original: same error 3 times in a row
         errs = [e.get("error", "") for e in ctx.errors[-3:]]
-        return len(errs) == 3 and errs[0] and errs[0] == errs[1] == errs[2]
+        if len(errs) == 3 and errs[0] and errs[0] == errs[1] == errs[2]:
+            return True
+        # New: 3+ consecutive observe actions (page not changing)
+        recent = ctx.trace[-3:]
+        if len(recent) == 3:
+            all_observe = all(
+                t.get("action", {}).get("action_type") == "observe"
+                for t in recent
+            )
+            if all_observe:
+                self.logger.info("Stuck: 3 consecutive observe actions with no progress")
+                return True
+        return False
 
     async def _maybe_create_candidate(self, task: str, ctx: AgentContext):
         """If the ReAct run used tool actions (not just manuals), propose a new manual.

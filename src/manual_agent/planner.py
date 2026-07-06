@@ -116,9 +116,10 @@ SYSTEM_PROMPT = """你是一个浏览器自动化 Agent 的大脑，采用 ReAct
 - **页面底部元素**：如果 observe 没看到预期的按钮（如收藏/点赞），它可能在页面下方。可以先用 browser_press("End") 滚到底部再 observe。
 - **优先用 browser_click_text_ref**：快照里看到什么文字就传什么文字，不需要写 CSS 选择器。例如 `browser_click_text_ref("发布")`。如果页面有多个相同文字的元素需要精确区分，才用 browser_click_selector 并从快照的元素列表中取 selector（注意 `#数字` 只是序号不是 CSS id，用 tag/text/href/aria_label 等真实 DOM 属性来构造）。
 - **手册失败就降级**：如果用了手册但没成功（系统会告诉你失败原因），改用通用工具自己观察完成。
+- **连续观察无变化就换策略**：如果你连续 observe 两次看到的页面状态完全相同，说明页面没有变化，不要再 observe。此时应该：(1) 尝试不同的操作（如点击其他按钮、滚动页面），或 (2) 判断任务已完成输出 done，或 (3) 输出 clarify 问用户。连续 observe 相同页面 3 次以上属于错误行为。
 - **完成就 done**：目标达成了，输出 action_type="done"。
 - **信息不够就 clarify**：任务描述不足以行动（比如让发文章但没给内容），输出 action_type="clarify" 并附上要问用户的问题。
-- **dry_run 模式**：如果行动结果返回 status="dry_run_skipped"，说明系统在只读模式下跳过了有副作用的操作。此时不要输出 done——操作并没有真正执行。你应该告知用户实际操作需要在非 dry_run 模式下运行。
+- **dry_run 模式**：dry_run 由系统控制，不要在输出中包含 dry_run 字段。如果行动结果返回 status="dry_run_skipped"，说明系统在只读模式下跳过了有副作用的操作。此时不要输出 done——操作并没有真正执行。你应该告知用户实际操作需要在非 dry_run 模式下运行。
 
 ## 当前用户任务
 
@@ -158,12 +159,12 @@ SYSTEM_PROMPT = """你是一个浏览器自动化 Agent 的大脑，采用 ReAct
 
 执行手册（单一意图，如搜索）：
 ```json
-{{"action_type": "manual", "reasoning": "任务的第一步是搜索，匹配到搜索手册", "manual_name": "zhihu/search", "manual_args": {{"keyword": "AI Agent"}}, "dry_run": true}}
+{{"action_type": "manual", "reasoning": "任务的第一步是搜索，匹配到搜索手册", "manual_name": "zhihu/search", "manual_args": {{"keyword": "AI Agent"}}}}
 ```
 
 执行手册（单一意图，如收藏——在文章页观察到收藏按钮后使用）：
 ```json
-{{"action_type": "manual", "reasoning": "已在文章页，观察到收藏按钮，使用收藏手册执行", "manual_name": "zhihu/favorite", "manual_args": {{"desired_state": "favorite_active"}}, "dry_run": true}}
+{{"action_type": "manual", "reasoning": "已在文章页，观察到收藏按钮，使用收藏手册执行", "manual_name": "zhihu/favorite", "manual_args": {{"desired_state": "favorite_active"}}}}
 ```
 
 需要问用户：
@@ -471,7 +472,7 @@ class Planner:
             args=data.get("args", {}) or {},
             manual_name=data.get("manual_name", ""),
             manual_args=data.get("manual_args") or data.get("args", {}) or {},
-            dry_run=bool(data.get("dry_run", True)),
+            dry_run=True,  # ignored — executor always overrides from CLI options
             question=data.get("question", ""),
             suggested_manual_name=data.get("suggested_manual_name"),
         )
