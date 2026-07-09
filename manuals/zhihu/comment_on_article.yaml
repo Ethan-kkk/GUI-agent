@@ -1,0 +1,21 @@
+name: zhihu/comment_on_article
+description: 在知乎文章页面进行评论操作
+args_schema:
+  comment_text:
+    type: string
+    required: true
+    description: 评论内容，需要根据文章内容生成
+steps:
+- name: click_add_comment
+  tool: browser_click_text_ref
+  args:
+    text: 添加评论
+- name: click_comment_input
+  tool: browser_click_selector
+  args:
+    selector: '[contenteditable=''true'']'
+- name: fill_comment
+  tool: browser_fill_selector
+  args:
+    selector: '[contenteditable=''true'']'
+    value: '{comment_text}'

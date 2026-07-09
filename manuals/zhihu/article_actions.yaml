@@ -1,0 +1,19 @@
+task_name: zhihu_article_actions
+description: 'Auto-generated manual from task: 帮我收藏 https://zhuanlan.zhihu.com/p/1919046969076195976
+  这篇文章'
+args_schema: {}
+steps:
+- name: step_0
+  tool: browser_open_url
+  type: tool
+  args:
+    url: https://zhuanlan.zhihu.com/p/1919046969076195976
+- name: step_1
+  tool: ''
+  type: manual
+  manual_name: zhihu/article_actions
+  dry_run: false
+  args:
+    ensure_favorite: true
+    favorite_desired_state: favorite_active
+auto_generated: true

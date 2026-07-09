@@ -1,0 +1,25 @@
+name: bilibili/search_and_open_video
+description: 在B站搜索指定关键词，并点击第一个匹配指定文本的视频，打开播放页面
+args_schema:
+  search_query:
+    type: string
+    required: true
+    description: 要搜索的关键词
+  video_title_text:
+    type: string
+    required: true
+    description: 要点击的视频标题中包含的文本片段
+steps:
+- name: 打开B站首页
+  tool: browser_open_url
+  args:
+    url: https://www.bilibili.com
+- name: 填写搜索关键词
+  tool: browser_fill_selector
+  args:
+    selector: input[type='text']
+    value: $search_query
+- name: 触发搜索
+  tool: browser_press
+  args:
+    key: Enter

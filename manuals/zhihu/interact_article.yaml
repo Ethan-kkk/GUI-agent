@@ -1,0 +1,24 @@
+name: zhihu/interact_article
+description: 对知乎文章进行点赞、收藏、喜欢三项互动
+args_schema:
+  article_url:
+    type: string
+    required: true
+    description: 目标文章的URL
+steps:
+- name: 打开文章
+  tool: browser_open_url
+  args:
+    url: '{article_url}'
+- name: 点赞
+  tool: browser_click_text_ref
+  args:
+    text: 赞同
+- name: 收藏
+  tool: browser_click_text_ref
+  args:
+    text: 收藏
+- name: 喜欢
+  tool: browser_click_text_ref
+  args:
+    text: 喜欢

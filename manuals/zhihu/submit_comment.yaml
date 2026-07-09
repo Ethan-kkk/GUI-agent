@@ -1,0 +1,12 @@
+name: zhihu/submit_comment
+description: 在知乎文章详情页，滚动到底部并点击发布按钮以提交已输入的评论
+args_schema: {}
+steps:
+- name: scroll_to_bottom
+  tool: browser_press
+  args:
+    key: End
+- name: click_publish
+  tool: browser_click_text_ref
+  args:
+    text: 发布
