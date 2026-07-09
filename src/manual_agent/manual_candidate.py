@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -106,6 +107,65 @@ class ManualCandidateManager:
         candidate["reject_reason"] = reason
         return candidate
 
+    # Tools that signal a new navigation / new intent boundary
+    NAVIGATION_TOOLS = {"browser_open_url", "browser_click_text_ref"}
+
+    # Regex to match {{var}} (double braces) that should be {var} (single braces)
+    _DOUBLE_BRACE_RE = re.compile(r"\{\{(\w+)\}\}")
+
+    def _fix_template_braces(self, data: Any) -> Any:
+        """Recursively convert {{var}} → {var} in string values.
+
+        LLMs often emit {{keyword}} in JSON to "escape" braces, but Python's
+        Formatter expects {keyword} for template substitution.
+        """
+        if isinstance(data, str):
+            return self._DOUBLE_BRACE_RE.sub(r"{\1}", data)
+        if isinstance(data, list):
+            return [self._fix_template_braces(item) for item in data]
+        if isinstance(data, dict):
+            return {k: self._fix_template_braces(v) for k, v in data.items()}
+        return data
+
+    def _split_compound_manual(self, manual_data: dict[str, Any], base_name: str) -> list[dict[str, Any]]:
+        """Split a compound manual into atomic intent manuals.
+
+        Splits at navigation tool boundaries (browser_open_url, browser_click_text_ref).
+        Returns a list of (name_suffix, manual_data) dicts.
+        """
+        steps = manual_data.get("steps", [])
+        if len(steps) <= 3:
+            return [{"name_suffix": "", "manual": manual_data}]
+
+        # Find split points: indices where a navigation tool starts a new intent
+        split_indices = [0]
+        for i in range(1, len(steps)):
+            tool = steps[i].get("tool", "")
+            if tool in self.NAVIGATION_TOOLS:
+                # Check if previous step was NOT a navigation (avoids double-splitting)
+                prev_tool = steps[i - 1].get("tool", "")
+                if prev_tool not in self.NAVIGATION_TOOLS:
+                    split_indices.append(i)
+
+        if len(split_indices) <= 1:
+            # No clear split points found — keep as-is
+            return [{"name_suffix": "", "manual": manual_data}]
+
+        segments = []
+        for idx, start in enumerate(split_indices):
+            end = split_indices[idx + 1] if idx + 1 < len(split_indices) else len(steps)
+            segment_steps = steps[start:end]
+            if not segment_steps:
+                continue
+            # Derive a suffix from the last step's tool name
+            last_tool = segment_steps[-1].get("tool", "")
+            action = last_tool.replace("browser_", "").split("_")[0] if last_tool else str(idx + 1)
+            suffix = f"_{action}" if idx > 0 else ""
+            segment_manual = {k: v for k, v in manual_data.items() if k != "steps"}
+            segment_manual["steps"] = segment_steps
+            segments.append({"name_suffix": suffix, "manual": segment_manual})
+        return segments
+
     def apply(self, candidate_id: str) -> dict[str, Any]:
         candidate = self.get(candidate_id)
         if candidate.get("status") != "pending":
@@ -114,31 +174,44 @@ class ManualCandidateManager:
         patch = candidate.get("proposed_patch") or {}
         operation = patch.get("operation")
         target_manual = patch.get("target_manual") or candidate["target_manual"]
-        manual = self.manual_manager.read_manual(target_manual)
 
         if operation == "append_step":
+            manual = self.manual_manager.read_manual(target_manual)
             step = patch.get("step")
             if not isinstance(step, dict):
                 raise ValueError("append_step candidate requires proposed_patch.step")
             manual.setdefault("steps", []).append(step)
+            path = self.manual_manager.write_manual(target_manual, manual)
         elif operation == "merge_selectors":
+            manual = self.manual_manager.read_manual(target_manual)
             selectors = patch.get("selectors")
             if not isinstance(selectors, dict):
                 raise ValueError("merge_selectors candidate requires proposed_patch.selectors")
             manual_selectors = manual.setdefault("selectors", {})
             for key, value in selectors.items():
                 manual_selectors[key] = value
+            path = self.manual_manager.write_manual(target_manual, manual)
         elif operation == "create_manual":
             manual_data = patch.get("manual_data")
             if not isinstance(manual_data, dict):
                 raise ValueError("create_manual candidate requires proposed_patch.manual_data")
-            # Write as a brand-new manual file
             target_manual = patch.get("manual_name") or candidate["target_manual"]
-            self.manual_manager.write_manual(target_manual, manual_data)
+            # Fix {{var}} → {var} from LLM-generated manuals
+            manual_data = self._fix_template_braces(manual_data)
+            # Auto-split compound manuals into atomic intents
+            segments = self._split_compound_manual(manual_data, target_manual)
+            applied_paths = []
+            for seg in segments:
+                name = target_manual + seg["name_suffix"]
+                p = self.manual_manager.write_manual(name, seg["manual"])
+                applied_paths.append(str(p))
+            self._set_status(candidate_id, "applied", {"paths": applied_paths})
+            candidate["status"] = "applied"
+            candidate["applied_path"] = applied_paths[0] if len(applied_paths) == 1 else applied_paths
+            return candidate
         else:
             raise ValueError(f"Unsupported manual candidate operation: {operation}")
 
-        path = self.manual_manager.write_manual(target_manual, manual)
         self._set_status(candidate_id, "applied", {"path": str(path)})
         candidate["status"] = "applied"
         candidate["applied_path"] = str(path)

@@ -20,14 +20,35 @@ _SNAPSHOT_JS = r"""
   var elements = [];
 
   var INTERACTIVE = {'A':1,'BUTTON':1,'INPUT':1,'SELECT':1,'TEXTAREA':1,'DETAILS':1,'SUMMARY':1};
-  var SKIP = {'SCRIPT':1,'STYLE':1,'NOSCRIPT':1,'SVG':1,'PATH':1,'TEMPLATE':1,'IFRAME':1,'OBJECT':1,'EMBED':1};
+
+  function isContentEditable(el) {
+    return el.getAttribute('contenteditable') === 'true' ||
+           el.getAttribute('contenteditable') === '' ||
+           el.isContentEditable;
+  }
+  var SKIP = {'SCRIPT':1,'STYLE':1,'NOSCRIPT':1,'PATH':1,'CIRCLE':1,'RECT':1,'LINE':1,'POLYLINE':1,'POLYGON':1,'ELLIPSE':1,'TEMPLATE':1,'IFRAME':1,'OBJECT':1,'EMBED':1};
   var BLOCK = {'DIV':1,'P':1,'H1':1,'H2':1,'H3':1,'H4':1,'H5':1,'H6':1,'UL':1,'OL':1,'LI':1,'TABLE':1,'TR':1,'SECTION':1,'ARTICLE':1,'NAV':1,'HEADER':1,'FOOTER':1,'MAIN':1,'ASIDE':1,'FORM':1,'BLOCKQUOTE':1,'PRE':1,'HR':1,'BR':1,'DL':1,'DT':1,'DD':1,'FIGURE':1,'FIGCAPTION':1,'ADDRESS':1};
 
   function isVisible(el) {
     if (!el.offsetParent && el.tagName !== 'BODY' && el.tagName !== 'HTML') {
       var s = getComputedStyle(el);
       if (s.display === 'none' || s.visibility === 'hidden') return false;
-      if (s.position !== 'fixed' && s.position !== 'sticky') return false;
+      if (s.position !== 'fixed' && s.position !== 'sticky') {
+        // 检查祖先是否有 fixed/sticky 容器
+        var ancestor = el.parentElement;
+        var found = false;
+        for (var i = 0; i < 5 && ancestor; i++) {
+          try {
+            var as = getComputedStyle(ancestor);
+            if (as.position === 'fixed' || as.position === 'sticky') {
+              found = true;
+              break;
+            }
+          } catch(e) { break; }
+          ancestor = ancestor.parentElement;
+        }
+        if (!found) return false;
+      }
     }
     if (el.getAttribute('aria-hidden') === 'true') return false;
     if (el.hasAttribute('hidden')) return false;
@@ -52,6 +73,15 @@ _SNAPSHOT_JS = r"""
     el.setAttribute('data-sr-id', id);
     var rect = el.getBoundingClientRect();
     var text = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('alt') || '').trim();
+    // contenteditable 的 placeholder 可能是 CSS ::before 伪元素
+    if (!text && isContentEditable(el)) {
+      try {
+        var before = getComputedStyle(el, '::before').content;
+        if (before && before !== 'none' && before !== 'normal') {
+          text = before.replace(/^["']|["']$/g, '');
+        }
+      } catch(e) {}
+    }
     elements.push({
       id: id,
       tag: el.tagName,
@@ -112,6 +142,43 @@ _SNAPSHOT_JS = r"""
       var alt = el.getAttribute('alt') || '';
       return alt ? '[image "' + alt.slice(0, 100) + '"]' : '[image]';
     }
+    if (isContentEditable(el)) {
+      var ph = el.getAttribute('placeholder') || el.getAttribute('data-placeholder') || '';
+      var t = (el.innerText || '').trim().slice(0, 200);
+      // CSS ::before 伪元素模拟的 placeholder（如知乎评论框）
+      if (!t && !ph) {
+        try {
+          var before = getComputedStyle(el, '::before').content;
+          if (before && before !== 'none' && before !== 'normal') {
+            ph = before.replace(/^["']|["']$/g, '');
+          }
+        } catch(e) {}
+      }
+      // 有子元素的 contenteditable 是包装容器，不描述，留给子元素
+      if (!ph && !t && el.children.length > 0) return null;
+      var d = '[editable';
+      if (ph) d += ' placeholder="' + ph.slice(0, 80) + '"';
+      if (t) d += ' value="' + t.slice(0, 80) + '"';
+      return d + ']';
+    }
+    // onclick 属性（内联或 JS 绑定）
+    if (el.hasAttribute('onclick')) {
+      var t = (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 80);
+      return '[clickable' + (t ? ' "' + t + '"' : '') + ']';
+    }
+    // ARIA role 语义
+    var r = el.getAttribute('role');
+    if (r === 'button' || r === 'link' || r === 'checkbox' || r === 'switch' ||
+        r === 'option' || r === 'tab' || r === 'menuitem') {
+      var t = (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 80);
+      return '[clickable' + (t ? ' "' + t + '"' : '') + ']';
+    }
+    // SVG 图标标题（<title> 子元素或 aria-label）
+    if (tag === 'SVG') {
+      var titleEl = el.querySelector('title');
+      var svgLabel = (titleEl ? titleEl.textContent : '') || el.getAttribute('aria-label') || '';
+      if (svgLabel) return '[icon "' + svgLabel.trim().slice(0, 40) + '"]';
+    }
     return null;
   }
 
@@ -130,7 +197,7 @@ _SNAPSHOT_JS = r"""
   function hasInteractiveDescendant(el) {
     var ch = el.children;
     for (var i = 0; i < ch.length; i++) {
-      if (INTERACTIVE[ch[i].tagName]) return true;
+      if (INTERACTIVE[ch[i].tagName] || isContentEditable(ch[i])) return true;
       if (ch[i].children.length > 0 && hasInteractiveDescendant(ch[i])) return true;
     }
     return false;
@@ -164,17 +231,6 @@ _SNAPSHOT_JS = r"""
       if (tag === 'A' || tag === 'BUTTON') return;
     }
 
-    if (BLOCK[tag] && !INTERACTIVE[tag] && !d) {
-      try {
-        if (getComputedStyle(el).cursor === 'pointer' && !hasInteractiveDescendant(el)) {
-          registerElement(el);
-          var t = (el.innerText || '').trim().slice(0, 80);
-          if (t) addLine('[clickable "' + t + '"]', depth);
-          return;
-        }
-      } catch(e) {}
-    }
-
     var cd = d ? depth + 1 : depth;
 
     if (tag === 'LI') {
@@ -197,6 +253,58 @@ _SNAPSHOT_JS = r"""
     }
 
     for (var i = 0; i < el.childNodes.length; i++) walk(el.childNodes[i], cd);
+
+    // cursor:pointer 检测（所有元素，不限 BLOCK，递归后检查叶子）
+    if (!INTERACTIVE[tag] && !d) {
+      var hasClickableChild = false;
+      for (var ci = 0; ci < el.children.length; ci++) {
+        if (el.children[ci].getAttribute('data-sr-clickable')) { hasClickableChild = true; break; }
+      }
+      if (!hasClickableChild && !hasInteractiveDescendant(el)) {
+        try {
+          if (getComputedStyle(el).cursor === 'pointer') {
+            var at = el.getAttribute('aria-label');
+            var t = (el.innerText || '').trim().slice(0, 80);
+            // 从 class 中提取语义线索（SPA 框架的 class 常含 like/collect/comment 等）
+            var cls = '';
+            try {
+              var cl = el.classList;
+              var parts = [];
+              for (var ci2 = 0; ci2 < cl.length && parts.join(' ').length < 50; ci2++) {
+                var cn = cl[ci2];
+                if (cn.length >= 3 && cn.length <= 30 &&
+                    !/^\d/.test(cn) && !/^[-_]?(css|style|sc|hash|emotion)/i.test(cn)) {
+                  parts.push(cn);
+                }
+              }
+              // 向上查找父元素的 class，组合起来给 Planner 更多语义信息
+              var parent = el.parentElement;
+              for (var pi = 0; pi < 3 && parent && parts.join(' ').length < 50; pi++) {
+                var pcl = parent.classList;
+                for (var ci3 = 0; ci3 < pcl.length && parts.join(' ').length < 50; ci3++) {
+                  var cn = pcl[ci3];
+                  if (cn.length >= 3 && cn.length <= 30 &&
+                      !/^\d/.test(cn) && !/^[-_]?(css|style|sc|hash|emotion)/i.test(cn)) {
+                    parts.push(cn);
+                  }
+                }
+                parent = parent.parentElement;
+              }
+              cls = parts.join(' ');
+            } catch(e) {}
+            var line = '[clickable';
+            if (t) line += ' "' + t + '"';
+            if (at) line += ' aria="' + at.slice(0, 60) + '"';
+            if (cls) line += ' class=' + cls;
+            if (t || at) {
+              el.setAttribute('data-sr-clickable', '1');
+              registerElement(el);
+              addLine(line + ']', depth);
+            }
+          }
+        } catch(e) {}
+      }
+    }
   }
 
   walk(document.body, 0);
@@ -324,27 +432,96 @@ class BrowserTool:
         await self._maybe_switch_to_new_tab(n_pages, before_url)
 
     async def _maybe_switch_to_new_tab(self, n_pages_before: int, url_before: str) -> None:
-        """If the click opened a new tab (target=_blank), switch to it.
-
-        This is generic behavior — many sites (search engines, feeds) open links
-        in new tabs. Without this, the agent stays on the old page and thinks
-        the click did nothing.
-        """
+        """If the click opened a new tab (target=_blank), switch to it."""
         import asyncio
-        # Wait briefly for a new tab to appear (some sites open tabs async)
-        for _ in range(6):
+
+        # Wait up to 3 seconds for a new tab (some sites open tabs async)
+        for _ in range(30):
             if len(self.context.pages) > n_pages_before:
                 break
             await asyncio.sleep(0.1)
         else:
-            return  # no new tab
+            self.logger.info(f"No new tab after 3s (pages={len(self.context.pages)})")
+            await self._maybe_wait_for_spa_nav(url_before)
+            return
 
-        # Find the new page that navigated away
-        for p in self.context.pages:
-            if p.url != url_before and p.url != "about:blank":
-                self.page = p
-                await p.wait_for_load_state("domcontentloaded", timeout=5000)
-                return
+        # Find the new page — prefer one that has already navigated
+        new_pages = [p for p in self.context.pages if p.url != url_before]
+        if not new_pages:
+            self.logger.info(f"New tab detected but URL still matches old page: {url_before}")
+            return
+
+        # 优先选已加载完的页面（非 about:blank）
+        target = None
+        for p in new_pages:
+            if p.url != "about:blank":
+                target = p
+                break
+        if not target:
+            target = new_pages[0]  # 都是 about:blank，取第一个
+
+        self.page = target
+        self._cdp_session = None  # CDP session 绑定在旧页面
+        try:
+            await target.wait_for_load_state("domcontentloaded", timeout=5000)
+        except Exception:
+            pass  # timeout — 页面可能还在加载
+        self.logger.info(f"Switched to new tab: {target.url}")
+
+    async def _maybe_wait_for_spa_nav(self, url_before: str) -> None:
+        """After a click, wait for SPA navigation to complete."""
+        import asyncio
+
+        url_now = self.page.url
+        if url_now == url_before:
+            # URL hasn't changed yet — wait up to 2s for it to change
+            for _ in range(20):
+                await asyncio.sleep(0.1)
+                if self.page.url != url_before:
+                    break
+            else:
+                return  # URL never changed — not a SPA nav
+
+        # URL changed — wait for the new page to settle
+        self.logger.info(f"SPA navigation detected: {url_before} -> {self.page.url}")
+        try:
+            await self.page.wait_for_load_state("domcontentloaded", timeout=5000)
+        except Exception:
+            pass
+        # 等待 DOM 稳定：连续 500ms 无子树变化才认为加载完成，最长 5s
+        await self._wait_for_dom_stable(timeout_s=5.0)
+
+    async def _wait_for_dom_stable(self, timeout_s: float = 5.0) -> None:
+        """等待 DOM 稳定：连续 500ms 无子树变化才返回，最长等 timeout_s 秒。"""
+        import asyncio
+
+        MUTATION_JS = """() => {
+            let count = 0;
+            const obs = new MutationObserver(() => { count++; });
+            obs.observe(document.body, {childList: true, subtree: true});
+            return {
+                disconnect: () => obs.disconnect(),
+                getCount: () => count
+            };
+        }"""
+        try:
+            handle = await self.page.evaluate_handle(MUTATION_JS)
+            elapsed = 0.0
+            while elapsed < timeout_s:
+                await asyncio.sleep(0.5)
+                elapsed += 0.5
+                count = await handle.evaluate("h => h.getCount()")
+                if count > 0:
+                    # 重置计数器，继续等
+                    await handle.evaluate("h => { h.disconnect(); }")
+                    handle = await self.page.evaluate_handle(MUTATION_JS)
+                else:
+                    # 500ms 内无变化，DOM 已稳定
+                    await handle.evaluate("h => { h.disconnect(); }")
+                    return
+            await handle.evaluate("h => { h.disconnect(); }")
+        except Exception:
+            pass  # 失败时静默返回，不阻塞后续操作
 
     # -- CDP (Chrome DevTools Protocol) helpers ----------------------------------
     # Used for coordinate-based clicks that bypass Playwright actionability checks

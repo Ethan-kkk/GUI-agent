@@ -261,7 +261,7 @@ class Planner:
         snap_text = page_state.get("snapshot_text", "")
         if snap_text:
             lines.append("页面快照:")
-            lines.append(snap_text[:8000])
+            lines.append(snap_text[:16000])
         else:
             # Fallback to old format for backward compatibility
             body = (page_state.get("body_summary") or "")[:400]
@@ -349,6 +349,7 @@ class Planner:
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.api_key}",
         }
+        max_tokens = 4096 if "deepseek" in self.model.lower() else 2048
         payload = {
             "model": self.model,
             "messages": [
@@ -356,31 +357,38 @@ class Planner:
                 {"role": "user", "content": user_message},
             ],
             "temperature": 0.1,
-            "max_tokens": 2048,
+            "max_tokens": max_tokens,
         }
-        # DeepSeek reasoning models: use low effort so content isn't starved
-        if "deepseek" in self.model.lower() and ("r1" in self.model.lower() or "v4" in self.model.lower()):
+        # DeepSeek reasoning models (R1): use low effort so content isn't starved
+        if "deepseek" in self.model.lower() and "r1" in self.model.lower():
             payload["reasoning_effort"] = "low"
 
         url = self.base_url.rstrip("/") + "/v1/chat/completions" if self.base_url else "https://api.openai.com/v1/chat/completions"
 
-        async with aiohttp.ClientSession() as session:
-            async with session.post(url, json=payload, headers=headers,
-                                     timeout=aiohttp.ClientTimeout(total=90)) as resp:
-                if resp.status != 200:
-                    body = await resp.text()
-                    raise RuntimeError(f"LLM API error {resp.status}: {body[:500]}")
-                data = await resp.json()
-                self._track_tokens(data.get("usage"))
-                content = data["choices"][0]["message"]["content"]
-                reasoning = data["choices"][0]["message"].get("reasoning_content", "")
-                if not content and reasoning:
-                    content = self._extract_json_from_reasoning(reasoning)
+        for attempt in range(2):
+            async with aiohttp.ClientSession() as session:
+                async with session.post(url, json=payload, headers=headers,
+                                         timeout=aiohttp.ClientTimeout(total=90)) as resp:
+                    if resp.status != 200:
+                        body = await resp.text()
+                        raise RuntimeError(f"LLM API error {resp.status}: {body[:500]}")
+                    data = await resp.json()
+                    self._track_tokens(data.get("usage"))
+                    content = data["choices"][0]["message"]["content"]
+                    reasoning = data["choices"][0]["message"].get("reasoning_content", "")
+                    if not content and reasoning:
+                        content = self._extract_json_from_reasoning(reasoning)
+                        if not content and attempt == 0:
+                            # Retry with more output tokens
+                            payload["max_tokens"] = max_tokens * 2
+                            self.logger.info("Reasoning consumed all tokens, retrying with max_tokens=%d", payload["max_tokens"])
+                            continue
+                        if not content:
+                            raise RuntimeError("DeepSeek: empty content, reasoning consumed all tokens")
                     if not content:
-                        raise RuntimeError("DeepSeek: empty content, reasoning consumed all tokens")
-                if not content:
-                    raise RuntimeError(f"Empty content from LLM: {json.dumps(data, ensure_ascii=False)[:500]}")
-                return content
+                        raise RuntimeError(f"Empty content from LLM: {json.dumps(data, ensure_ascii=False)[:500]}")
+                    return content
+        raise RuntimeError("DeepSeek: reasoning consumed all tokens after retry")
 
     async def _call_anthropic(self, system_prompt: str, user_message: str) -> str:
         import aiohttp
@@ -447,20 +455,9 @@ class Planner:
         text = re.sub(r',\s*([}\]])', r'\1', text)
 
         # Parse JSON
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError:
-            start = text.find("{")
-            end = text.rfind("}")
-            if start >= 0 and end > start:
-                try:
-                    data = json.loads(text[start:end + 1])
-                except json.JSONDecodeError as e2:
-                    raise ValueError(
-                        f"Could not parse JSON. Raw (first 200): {raw[:200]}"
-                    ) from e2
-            else:
-                raise ValueError(f"Could not parse JSON: {raw[:300]}")
+        data = self._try_parse_json(text)
+        if data is None:
+            raise ValueError(f"Could not parse JSON. Raw (first 200): {raw[:200]}")
 
         atype = data.get("action_type") or data.get("plan_type") or "clarify"
         if atype not in ("observe", "tool", "manual", "done", "clarify"):
@@ -477,3 +474,51 @@ class Planner:
             question=data.get("question", ""),
             suggested_manual_name=data.get("suggested_manual_name"),
         )
+
+    def _try_parse_json(self, text: str) -> dict | None:
+        """Parse JSON with repair for unescaped quotes in string values (common LLM issue)."""
+        start = text.find("{")
+        end = text.rfind("}")
+        if start < 0 or end <= start:
+            return None
+        text = text[start:end + 1]
+
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            pass
+
+        # Repair: escape bare double quotes inside JSON string values
+        fixed = []
+        in_str = False
+        prev_bs = False
+        for ch in text:
+            if prev_bs:
+                fixed.append(ch)
+                prev_bs = False
+                continue
+            if ch == '\\':
+                fixed.append(ch)
+                prev_bs = True
+                continue
+            if ch == '"':
+                if in_str:
+                    # Look ahead: if next non-space char is : , } ] it's structural (close quote)
+                    rest = text[len(fixed) + 1:].lstrip()
+                    if rest and rest[0] in ':,}]':
+                        in_str = False
+                        fixed.append(ch)
+                    else:
+                        # Bare quote inside string → escape it
+                        fixed.append('\\"')
+                else:
+                    in_str = True
+                    fixed.append(ch)
+                continue
+            fixed.append(ch)
+
+        repaired = ''.join(fixed)
+        try:
+            return json.loads(repaired)
+        except json.JSONDecodeError:
+            return None

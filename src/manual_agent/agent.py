@@ -136,7 +136,7 @@ class AgentResult:
     duration_seconds: float
     results: list[dict[str, Any]] = field(default_factory=list)
     selectors_used: list[str] = field(default_factory=list)
-    candidates_created: list[str] = field(default_factory=list)
+    candidates_created: list[dict[str, Any]] = field(default_factory=list)
     errors: list[dict[str, Any]] = field(default_factory=list)
     token_usage: dict[str, int] = field(default_factory=dict)
     status: str = "done"  # "done" | "blocked" | "failed"
@@ -161,6 +161,7 @@ class AgentOptions:
     interaction: Interaction | None = None
     planner_model: str | None = None  # None → use env default or "gpt-4o"
     no_manual: bool = False  # if True, ignore all manuals (pure ReAct, for ablation)
+    auto_apply_manuals: bool = False  # if True, auto-apply distilled manuals
 
 
 # ── Agent ────────────────────────────────────────────────────────────────────
@@ -324,13 +325,28 @@ class Agent:
                 break
 
         # ── Post-loop: maybe create candidate from successful ReAct run ──
-        candidates: list[str] = []
+        candidates: list[dict[str, Any]] = []
         if task_done and self.options.no_manual is False:
             try:
                 c = await self._maybe_create_candidate(task, ctx)
                 if c:
-                    candidates.append(c.candidate_id)
+                    candidates.append({
+                        "candidate_id": c.candidate_id,
+                        "target_manual": c.target_manual,
+                        "summary": c.summary,
+                        "status": c.status,
+                    })
                     self.logger.info(f"Candidate created: {c.candidate_id}")
+                    # Auto-apply if enabled and target manual doesn't exist yet
+                    if self.options.auto_apply_manuals and c.status == "pending":
+                        target = c.target_manual
+                        manual_path = self.options.manual_dir / f"{target}.yaml"
+                        if not manual_path.exists():
+                            try:
+                                self.candidate_manager.apply(c.candidate_id)
+                                self.logger.info(f"Auto-applied: {target}")
+                            except Exception as exc:
+                                self.logger.warning(f"Auto-apply failed: {exc}")
             except Exception as exc:
                 self.logger.warning(f"Failed to create candidate: {exc}")
 
@@ -340,7 +356,7 @@ class Agent:
         )
 
         return AgentResult(
-            success=task_done and not ctx.errors,
+            success=task_done,
             rounds=ctx.round,
             duration_seconds=time.time() - start_time,
             results=ctx.results,
@@ -445,23 +461,27 @@ class Agent:
             seq_lines.append(f"{i}. {a.get('tool','')} args={a.get('args',{})}")
         seq_text = "\n".join(seq_lines)
 
-        prompt = f"""你刚成功完成了一个浏览器任务。现在请把其中"可复用的操作单元"沉淀成一个操作手册。
+        prompt = f"""你刚成功完成了一个浏览器任务。请把其中一个可复用的原子意图沉淀成操作手册。
 
 任务: {task}
 
 成功执行的工具序列:
 {seq_text}
 
-请判断：这段操作里，哪些子序列是"换一个类似任务还会原样用到"的可复用单元？
-把可复用单元提取成一个手册。任务特定的一次性步骤不要包含进去。
+规则：
+1. **一个手册只包含一个意图**：搜索、点赞、收藏、评论、发布，五选一。不要把多个意图打包。
+2. **只提取最后一个意图**：前面的步骤（如搜索→打开文章）是铺垫，后面的步骤（如点赞/评论）才是要沉淀的动作。
+3. name 格式：`站点/动作`，如 `xiaohongshu/search`、`bilibili/like`、`zhihu/comment`。
+4. steps 只包含实现这一个意图的步骤。如果需要先滚动到特定位置再操作，滚动也算步骤。
+5. args 用 `{{"参数名": true}}` 表示该步骤引用参数；固定值直接写。
 
 输出 JSON：
-{{"name": "site/action 形式的 id（如 zhihu/favorite_article）",
-  "description": "这个手册干什么用，一句话",
+{{"name": "site/action",
+  "description": "一句话说明这个手册的意图",
   "args_schema": {{"参数名": {{"type": "string", "required": true/false, "description": "..."}}}},
   "steps": [{{"name": "step名", "tool": "browser_xxx", "args": {{...}}}}]}}
 
-只输出 JSON，不要其他文字。如果这段操作没有可复用价值，输出 {{"skip": true}}。"""
+只输出 JSON。如果没有可复用价值，输出 {{"skip": true}}。"""
 
         try:
             raw = await self.planner._call_llm("你是一个操作手册沉淀助手。", prompt)
