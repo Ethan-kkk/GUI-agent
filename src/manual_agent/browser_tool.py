@@ -68,12 +68,38 @@ _SNAPSHOT_JS = r"""
     return null;
   }
 
+  function semanticClassHint(el) {
+    var parts = [];
+    try {
+      var cl = el.classList;
+      for (var ci2 = 0; ci2 < cl.length && parts.join(' ').length < 80; ci2++) {
+        var cn = cl[ci2];
+        if (cn.length >= 3 && cn.length <= 40 &&
+            !/^\\d/.test(cn) && !/^[-_]?(css|style|sc|hash|emotion)/i.test(cn)) {
+          parts.push(cn);
+        }
+      }
+      var parent = el.parentElement;
+      for (var pi = 0; pi < 2 && parent && parts.join(' ').length < 80; pi++) {
+        var pcl = parent.classList;
+        for (var ci3 = 0; ci3 < pcl.length && parts.join(' ').length < 80; ci3++) {
+          var cn = pcl[ci3];
+          if (cn.length >= 3 && cn.length <= 40 &&
+              !/^\\d/.test(cn) && !/^[-_]?(css|style|sc|hash|emotion)/i.test(cn)) {
+            parts.push(cn);
+          }
+        }
+        parent = parent.parentElement;
+      }
+    } catch(e) {}
+    return parts.join(' ');
+  }
+
   function registerElement(el) {
     var id = counter++;
     el.setAttribute('data-sr-id', id);
     var rect = el.getBoundingClientRect();
     var text = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('alt') || '').trim();
-    // contenteditable 的 placeholder 可能是 CSS ::before 伪元素
     if (!text && isContentEditable(el)) {
       try {
         var before = getComputedStyle(el, '::before').content;
@@ -91,7 +117,8 @@ _SNAPSHOT_JS = r"""
       role: el.getAttribute('role'),
       aria_label: el.getAttribute('aria-label'),
       href: el.tagName === 'A' ? (el.getAttribute('href') || '') : '',
-      placeholder: el.getAttribute('placeholder')
+      placeholder: el.getAttribute('placeholder'),
+      class_hint: semanticClassHint(el).slice(0, 120)
     });
     return id;
   }
@@ -205,6 +232,7 @@ _SNAPSHOT_JS = r"""
 
   function walk(node, depth) {
     if (truncated) return;
+    if (!node) return;
     if (node.nodeType === 3) {
       var t = node.textContent.trim();
       if (t) addLine(t, depth);
@@ -252,7 +280,10 @@ _SNAPSHOT_JS = r"""
       return;
     }
 
-    for (var i = 0; i < el.childNodes.length; i++) walk(el.childNodes[i], cd);
+    for (var i = 0; i < el.childNodes.length; i++) {
+      var chNode = el.childNodes[i];
+      if (chNode) walk(chNode, cd);
+    }
 
     // cursor:pointer 检测（所有元素，不限 BLOCK，递归后检查叶子）
     if (!INTERACTIVE[tag] && !d) {
@@ -265,38 +296,12 @@ _SNAPSHOT_JS = r"""
           if (getComputedStyle(el).cursor === 'pointer') {
             var at = el.getAttribute('aria-label');
             var t = (el.innerText || '').trim().slice(0, 80);
-            // 从 class 中提取语义线索（SPA 框架的 class 常含 like/collect/comment 等）
-            var cls = '';
-            try {
-              var cl = el.classList;
-              var parts = [];
-              for (var ci2 = 0; ci2 < cl.length && parts.join(' ').length < 50; ci2++) {
-                var cn = cl[ci2];
-                if (cn.length >= 3 && cn.length <= 30 &&
-                    !/^\d/.test(cn) && !/^[-_]?(css|style|sc|hash|emotion)/i.test(cn)) {
-                  parts.push(cn);
-                }
-              }
-              // 向上查找父元素的 class，组合起来给 Planner 更多语义信息
-              var parent = el.parentElement;
-              for (var pi = 0; pi < 3 && parent && parts.join(' ').length < 50; pi++) {
-                var pcl = parent.classList;
-                for (var ci3 = 0; ci3 < pcl.length && parts.join(' ').length < 50; ci3++) {
-                  var cn = pcl[ci3];
-                  if (cn.length >= 3 && cn.length <= 30 &&
-                      !/^\d/.test(cn) && !/^[-_]?(css|style|sc|hash|emotion)/i.test(cn)) {
-                    parts.push(cn);
-                  }
-                }
-                parent = parent.parentElement;
-              }
-              cls = parts.join(' ');
-            } catch(e) {}
+            var cls = semanticClassHint(el);
             var line = '[clickable';
             if (t) line += ' "' + t + '"';
             if (at) line += ' aria="' + at.slice(0, 60) + '"';
             if (cls) line += ' class=' + cls;
-            if (t || at) {
+            if (t || at || cls) {
               el.setAttribute('data-sr-clickable', '1');
               registerElement(el);
               addLine(line + ']', depth);
@@ -307,7 +312,8 @@ _SNAPSHOT_JS = r"""
     }
   }
 
-  walk(document.body, 0);
+  var root = document.body || document.documentElement;
+  if (root) walk(root, 0);
 
   var modals = [];
   try {
@@ -330,6 +336,145 @@ _SNAPSHOT_JS = r"""
 """
 
 
+# Class-name substrings commonly used for social actions (English tokens only; not site-specific).
+_INTENT_CLASS_TOKENS: dict[str, tuple[str, ...]] = {
+    "like": ("like", "thumb", "upvote", "praise"),
+    "favorite": ("collect", "favorite", "favourite", "bookmark", "fav", "star"),
+    "comment": ("comment", "chat", "reply", "discuss"),
+}
+
+# Generic class substrings that often mean "primary content action bar" vs feed card chrome.
+_PRIMARY_ACTION_BAR_HINTS = ("engage", "interact", "action-bar", "toolbar", "bottom-bar")
+_FEED_CARD_HINTS = ("card-bottom", "footer author", "author-wrapper footer", "note-item")
+_COMMENT_ROW_HINTS = ("interactions", "reply icon", "icon-container interactions")
+
+
+def _note_action_bar_only(intent: str | None, hint: str) -> bool:
+    """For like/favorite on a content detail page, reject feed/comment-row controls."""
+    if intent not in ("like", "favorite"):
+        return True
+    h = hint.lower()
+    if any(x in h for x in _COMMENT_ROW_HINTS):
+        return False
+    if any(x in h for x in _FEED_CARD_HINTS):
+        return False
+    if "engage" in h:
+        return True
+    if "left" in h and "buttons" in h and ("like-wrapper" in h or "collect-wrapper" in h):
+        return True
+    if "left" in h and ("collect-wrapper" in h or "like-wrapper" in h) and "card" not in h:
+        return True
+    return False
+
+
+def _y_band(rect: dict[str, Any], vh: float) -> str:
+    cy = (rect.get("y") or 0) + (rect.get("h") or 0) / 2
+    if cy < vh * 0.33:
+        return "top"
+    if cy > vh * 0.66:
+        return "bottom"
+    return "mid"
+
+
+def _intent_match_rank(el: dict[str, Any], intent: str | None, class_contains: str | None) -> int:
+    """Lower is better. Site-agnostic heuristics only."""
+    hint = (el.get("class_hint") or "").lower()
+    if not hint:
+        return 50
+    if class_contains and class_contains.lower() not in hint:
+        return 100
+    if intent:
+        tokens = _INTENT_CLASS_TOKENS.get(intent, ())
+        if not any(t in hint for t in tokens):
+            return 100
+    rank = 10
+    if any(h in hint for h in _FEED_CARD_HINTS):
+        rank += 25
+    if "interactions" in hint and "engage" not in hint:
+        rank += 80
+    if any(h in hint for h in _PRIMARY_ACTION_BAR_HINTS):
+        rank -= 25
+    if "side-bar" in hint or "information-wrapper" in hint:
+        rank += 40
+    return rank
+
+
+_RESOLVE_EDITABLE_JS = r"""(selector) => {
+  var el = document.querySelector(selector);
+  if (!el) return {found: false};
+  function pick(node) {
+    if (!node) return null;
+    if (node.tagName === 'TEXTAREA' || node.tagName === 'INPUT') return node;
+    if (node.isContentEditable || node.getAttribute('contenteditable') === 'true' || node.getAttribute('contenteditable') === '') return node;
+    var kids = node.querySelectorAll('textarea,input,[contenteditable="true"],[contenteditable=""]');
+    for (var i = 0; i < kids.length; i++) {
+      var k = kids[i];
+      var r = k.getBoundingClientRect();
+      if (r.width > 2 && r.height > 2) return k;
+    }
+    return null;
+  }
+  var target = pick(el);
+  if (!target) {
+    el.scrollIntoView({block: 'center'});
+    target = pick(el);
+  }
+  if (!target) return {found: false, reason: 'no_editable_child'};
+  target.scrollIntoView({block: 'center'});
+  target.focus();
+  var rect = target.getBoundingClientRect();
+  var sid = target.getAttribute('data-sr-id');
+  var sel = sid ? '[data-sr-id="' + sid + '"]' : selector;
+  return {
+    found: true,
+    x: rect.left + rect.width / 2,
+    y: rect.top + rect.height / 2,
+    w: rect.width,
+    h: rect.height,
+    target_selector: sel,
+    tag: target.tagName,
+    contenteditable: !!(target.isContentEditable || target.contentEditable === 'true')
+  };
+}"""
+
+
+# SPA/search pages: commit should return quickly; long waits are usually hung navigation.
+_GOTO_COMMIT_MAX_MS = 12_000
+
+
+def _goto_likely_ok(current: str, target: str, before: str) -> bool:
+    """True if navigation probably succeeded despite Playwright goto timeout."""
+    if not current or current in ("about:blank", ""):
+        return False
+    if current == before and before not in ("", "about:blank"):
+        return False
+    try:
+        from urllib.parse import parse_qs, unquote, urlparse
+
+        tc, tt = urlparse(current), urlparse(target)
+        if tt.netloc and tc.netloc:
+            def _host_key(h: str) -> tuple[str, ...]:
+                parts = h.lower().replace("www.", "").split(".")
+                return tuple(parts[-2:]) if len(parts) >= 2 else tuple(parts)
+
+            if _host_key(tt.netloc) != _host_key(tc.netloc):
+                return False
+        seg = (tt.path or "").strip("/").split("/")
+        if seg and seg[0] and seg[0] in (tc.path or ""):
+            return True
+        tq = parse_qs(tt.query)
+        if "keyword" in tq:
+            kw = unquote(tq["keyword"][0])
+            if kw and kw in unquote(current):
+                return True
+        if current != before:
+            return True
+    except Exception:
+        if current != before and "about:blank" not in current:
+            return True
+    return False
+
+
 @dataclass(slots=True)
 class BrowserToolConfig:
     headless: bool = False
@@ -337,6 +482,7 @@ class BrowserToolConfig:
     slow_mo_ms: int = 50
     default_timeout_ms: int = 60000
     viewport: dict[str, int] | None = None
+    goto_retries: int = 2
 
 
 class BrowserTool:
@@ -350,6 +496,9 @@ class BrowserTool:
         self.page: Any = None
         self._cdp_session: Any = None
         self._last_elements: list[dict[str, Any]] = []  # elements from last observe()
+        self._last_snapshot_text: str = ""
+        self._last_viewport_w: int = 1280
+        self._last_viewport_h: int = 800
         from manual_agent.logger import setup_logger
         self.logger = setup_logger(__name__)
 
@@ -369,17 +518,49 @@ class BrowserTool:
         if self.config.user_data_dir:
             user_data_dir = Path(self.config.user_data_dir)
             user_data_dir.mkdir(parents=True, exist_ok=True)
-            self.context = await self._playwright.chromium.launch_persistent_context(
-                user_data_dir=str(user_data_dir),
-                viewport=self.config.viewport,
-                **launch_options,
-            )
+            try:
+                self.context = await self._playwright.chromium.launch_persistent_context(
+                    user_data_dir=str(user_data_dir),
+                    viewport=self.config.viewport,
+                    **launch_options,
+                )
+            except Exception as exc:
+                msg = str(exc)
+                if "TargetClosed" in msg or "has been closed" in msg or "SingletonLock" in msg:
+                    raise RuntimeError(
+                        "浏览器启动失败：用户数据目录可能正被另一个 Chromium 窗口占用。"
+                        "请先关闭所有自动化打开的浏览器窗口（含空白页），再重试。"
+                        f" user_data_dir={user_data_dir}"
+                    ) from exc
+                raise
         else:
             self._browser = await self._playwright.chromium.launch(**launch_options)
             self.context = await self._browser.new_context(viewport=self.config.viewport)
 
         self.context.set_default_timeout(self.config.default_timeout_ms)
-        self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
+        self.page = await self._pick_working_page()
+
+    @staticmethod
+    def _is_external_noise_url(url: str) -> bool:
+        """Tabs opened by mis-clicks (ICP/备案) — never treat as the automation target."""
+        u = (url or "").lower()
+        return "miit.gov.cn" in u
+
+    async def _pick_working_page(self) -> Any:
+        """Choose a page for automation; avoid stale about:blank or wrong-site restored tabs."""
+        pages = list(self.context.pages) if self.context else []
+        if not pages:
+            return await self.context.new_page()
+        for p in reversed(pages):
+            u = p.url or ""
+            if self._is_external_noise_url(u):
+                continue
+            if u not in ("about:blank", ""):
+                return p
+        for p in reversed(pages):
+            if not self._is_external_noise_url(p.url or ""):
+                return p
+        return pages[-1]
 
     async def close(self) -> None:
         self._cdp_session = None
@@ -400,14 +581,46 @@ class BrowserTool:
         wait_until: str = "domcontentloaded",
         timeout_ms: int | None = None,
     ) -> str:
+        import asyncio as _asyncio
+
         page = self._ensure_page()
-        self._cdp_session = None  # CDP session is bound to a specific page
-        self._last_elements = []  # snapshot cache is stale after navigation
-        await page.goto(
-            url,
-            wait_until=wait_until,
-            timeout=timeout_ms or self.config.default_timeout_ms,
-        )
+        self._cdp_session = None
+        self._last_elements = []
+        timeout = timeout_ms or self.config.default_timeout_ms
+        if wait_until == "commit":
+            timeout = min(timeout, _GOTO_COMMIT_MAX_MS)
+        before_url = page.url or ""
+        last_exc: Exception | None = None
+        wait_chain = [wait_until]
+        if wait_until == "domcontentloaded":
+            wait_chain.append("commit")
+        retries = max(1, int(self.config.goto_retries))
+        for attempt in range(retries):
+            for wu in wait_chain:
+                per_timeout = timeout
+                if wu == "commit":
+                    per_timeout = min(per_timeout, _GOTO_COMMIT_MAX_MS)
+                try:
+                    await page.goto(url, wait_until=wu, timeout=per_timeout)
+                    return page.url
+                except Exception as exc:
+                    last_exc = exc
+                    if wu == "commit" and _goto_likely_ok(page.url or "", url, before_url):
+                        self.logger.warning(
+                            "goto commit timed out but URL looks navigated — continuing: %s",
+                            (page.url or "")[:100],
+                        )
+                        try:
+                            await page.wait_for_load_state("domcontentloaded", timeout=3000)
+                        except Exception:
+                            pass
+                        return page.url
+                    self.logger.warning(
+                        f"goto attempt {attempt + 1}/{retries} wait_until={wu} failed: {str(exc)[:160]}"
+                    )
+            await _asyncio.sleep(0.3)
+        if last_exc:
+            raise last_exc
         return page.url
 
     async def click(self, selector: str, timeout_ms: int | None = None) -> None:
@@ -445,20 +658,29 @@ class BrowserTool:
             await self._maybe_wait_for_spa_nav(url_before)
             return
 
-        # Find the new page — prefer one that has already navigated
+        # Find the new page — prefer same-site navigations over external tabs (e.g. ICP links)
         new_pages = [p for p in self.context.pages if p.url != url_before]
         if not new_pages:
             self.logger.info(f"New tab detected but URL still matches old page: {url_before}")
             return
 
-        # 优先选已加载完的页面（非 about:blank）
         target = None
         for p in new_pages:
-            if p.url != "about:blank":
+            if p.url != "about:blank" and not self._is_external_noise_url(p.url):
                 target = p
                 break
         if not target:
-            target = new_pages[0]  # 都是 about:blank，取第一个
+            for p in new_pages:
+                if p.url != "about:blank":
+                    target = p
+                    break
+        if not target:
+            target = new_pages[0]
+        if self._is_external_noise_url(target.url):
+            self.logger.warning(
+                f"Ignoring switch to external tab {target.url}; staying on {self.page.url}"
+            )
+            return
 
         self.page = target
         self._cdp_session = None  # CDP session 绑定在旧页面
@@ -565,25 +787,99 @@ class BrowserTool:
             el.scrollIntoView({block: 'center'});
             var rect = el.getBoundingClientRect();
             return {found: true, x: rect.left + rect.width/2, y: rect.top + rect.height/2,
+                    w: rect.width, h: rect.height,
                     text: (el.innerText || '').trim().slice(0, 100)};
         }""", selector)
         if not info.get("found"):
             raise RuntimeError(f"Element not found: {selector}")
+        if (info.get("w") or 0) < 2 or (info.get("h") or 0) < 2:
+            raise RuntimeError(
+                f"Element '{selector}' has zero-size bounding box (not interactable)"
+            )
+        if info["x"] <= 1 and info["y"] <= 1:
+            raise RuntimeError(
+                f"Element '{selector}' resolved to viewport origin — likely hidden duplicate node"
+            )
         await self.click_at(info["x"], info["y"])
         await self._maybe_switch_to_new_tab(n_pages, before_url)
         return info
 
-    async def click_by_text(self, text: str) -> dict[str, Any]:
-        """Find an element by text from the last observe() snapshot and click via CDP.
+    @staticmethod
+    def _attach_class_hints_from_snapshot(
+        elements: list[dict[str, Any]], snapshot_text: str
+    ) -> None:
+        """Parse [clickable \"label\" class=...] lines into element class_hint (site-agnostic)."""
+        import re
 
-        Uses the cached element list from the most recent observe() call,
-        so the click targets the exact same DOM tree walk output that the
-        Planner sees.  No querySelectorAll — fully consistent with the
-        snapshot system.
+        label_to_class: dict[str, str] = {}
+        for line in (snapshot_text or "").split("\n"):
+            if "clickable" not in line or "class=" not in line:
+                continue
+            patterns = (
+                r'\[clickable\s+"([^"]*)"\s+class=([^\]]+)\]',
+                r'\[clickable\s+"([^"]*)"[^\]]*class=([^\]]+)\]',
+                r'\[clickable\s+class=([^\]]+)\]',
+            )
+            m = None
+            for pat in patterns[:2]:
+                m = re.search(pat, line, re.IGNORECASE)
+                if m:
+                    label_to_class[m.group(1).strip()] = m.group(2).strip()
+                    break
+            if not m:
+                m = re.search(patterns[2], line, re.IGNORECASE)
+                if m:
+                    label_to_class[""] = m.group(1).strip()
 
-        Falls back to querySelector with the stored selector if the element
-        was removed and re-created between observe and click (SPA soft nav).
-        """
+        for e in elements:
+            if e.get("class_hint"):
+                continue
+            label = (e.get("text") or "").strip()
+            if label and label in label_to_class:
+                e["class_hint"] = label_to_class[label]
+            elif not label and "" in label_to_class:
+                e["class_hint"] = label_to_class[""]
+
+    @staticmethod
+    def _is_footer_or_legal_text(el_text: str) -> bool:
+        """Skip ICP / 备案 links when matching click_by_text."""
+        t = (el_text or "").strip()
+        if not t:
+            return True
+        if len(t) > 80 and ("备案" in t or "ICP" in t or "许可证" in t):
+            return True
+        markers = (
+            "ICP备", "沪ICP", "公网安备", "营业执照", "增值电信", "医疗器械",
+            "互联网药品", "违法不良信息", "举报中心", "有害信息举报", "网信算备",
+            "个性化推荐算法", "自营经营者",
+        )
+        return any(m in t for m in markers)
+
+    @staticmethod
+    def _element_matches_class_intent(
+        el: dict[str, Any],
+        class_contains: str | None,
+        intent: str | None,
+    ) -> bool:
+        hint = (el.get("class_hint") or "").lower()
+        if not hint:
+            return False
+        if class_contains and class_contains.lower() in hint:
+            return True
+        if intent:
+            tokens = _INTENT_CLASS_TOKENS.get(intent, ())
+            if any(t in hint for t in tokens):
+                return True
+        return False
+
+    async def click_by_text(
+        self,
+        text: str = "",
+        *,
+        class_contains: str | None = None,
+        intent: str | None = None,
+    ) -> dict[str, Any]:
+        """Click an element from the last observe() cache (text and/or class/intent hints)."""
         page = self._ensure_page()
         n_pages = len(self.context.pages)
         before_url = page.url
@@ -594,36 +890,87 @@ class BrowserTool:
                 "Call observe() first so the element list is available."
             )
 
-        # Search cached elements from last observe()
-        # Match priority: exact > query-in-element > element-in-query (len >= 4)
+        def _eligible(el: dict[str, Any]) -> bool:
+            t = (el.get("text") or "").strip()
+            if t and self._is_footer_or_legal_text(t):
+                return False
+            if not t and not (el.get("class_hint") or "").strip():
+                return False
+            return True
+
         matched = None
-        for el in self._last_elements:
-            el_text = (el.get("text") or "").strip()
-            if not el_text:
-                continue
-            if text == el_text:
-                matched = el
-                break
+        text = (text or "").strip()
 
-        if not matched:
+        if class_contains or intent:
+            if intent == "comment" and not class_contains and not text:
+                raise RuntimeError(
+                    "intent=comment 容易误点链接/头像。请改用 browser_fill_text_ref："
+                    "placeholder_contains='说点什么' 或 text 匹配快照 editable 的 placeholder，"
+                    "不要点击 chat-wrapper。"
+                )
+            vw = getattr(self, "_last_viewport_w", 1280)
+            vh = getattr(self, "_last_viewport_h", 800)
+            candidates: list[tuple[int, int, float, float, dict[str, Any]]] = []
+            for el in self._last_elements:
+                if not _eligible(el):
+                    continue
+                if not self._element_matches_class_intent(el, class_contains, intent):
+                    continue
+                hint = (el.get("class_hint") or "").lower()
+                if not _note_action_bar_only(intent, hint):
+                    continue
+                if "chat-wrapper" in hint and "engage" not in hint and not text:
+                    continue
+                rank = _intent_match_rank(el, intent, class_contains)
+                if rank >= 100:
+                    continue
+                r = el.get("rect") or {}
+                cx = r.get("x", 0) + r.get("w", 0) / 2
+                cy = r.get("y", 0) + r.get("h", 0) / 2
+                in_vp = (
+                    0
+                    if (0 <= cx < vw and 0 <= cy < vh and r.get("w", 0) > 2)
+                    else 1
+                )
+                candidates.append((rank, in_vp, cy, cx, el))
+            if candidates:
+                candidates.sort(key=lambda t: (t[0], t[1], t[2], t[3]))
+                matched = candidates[0][4]
+
+        if not matched and text:
             for el in self._last_elements:
                 el_text = (el.get("text") or "").strip()
-                if el_text and text in el_text:
+                if not el_text or not _eligible(el):
+                    continue
+                if text == el_text:
                     matched = el
                     break
 
-        if not matched and len(text) >= 4:
-            for el in self._last_elements:
-                el_text = (el.get("text") or "").strip()
-                if el_text and el_text in text:
-                    matched = el
-                    break
+            if not matched:
+                for el in self._last_elements:
+                    el_text = (el.get("text") or "").strip()
+                    if el_text and text in el_text and _eligible(el):
+                        matched = el
+                        break
+
+            if not matched and len(text) >= 4:
+                for el in self._last_elements:
+                    el_text = (el.get("text") or "").strip()
+                    if el_text and el_text in text and _eligible(el):
+                        matched = el
+                        break
 
         if not matched:
+            hint = f"text={text!r}" if text else ""
+            if class_contains:
+                hint += f" class_contains={class_contains!r}"
+            if intent:
+                hint += f" intent={intent!r}"
             raise RuntimeError(
-                f"No element with text '{text}' found in snapshot. "
+                f"No snapshot element matched ({hint.strip()}). "
                 f"Searched {len(self._last_elements)} elements. "
-                "Run observe() first and use text exactly as shown in the snapshot."
+                "Use observe first; for icon-only controls use intent or class_contains, "
+                "or click the exact label in [clickable \"...\" class=...] lines."
             )
 
         selector = matched["selector"]
@@ -647,21 +994,154 @@ class BrowserTool:
         await self._maybe_switch_to_new_tab(n_pages, before_url)
         return {**info, "selector": selector, "snapshot_text": matched.get("text", "")}
 
-    async def fill_cdp(self, locator: Any, text: str) -> None:
-        """Fill a contenteditable element using CDP Input.insertText.
+    async def fill_by_text_ref(
+        self,
+        value: str,
+        *,
+        text: str = "",
+        placeholder_contains: str = "",
+        class_contains: str = "",
+        element_index: int | None = None,
+    ) -> dict[str, Any]:
+        """Fill an input/textarea/contenteditable from last observe() cache."""
+        if not self._last_elements:
+            raise RuntimeError("fill_by_text_ref: call observe() first.")
 
-        Much faster than keyboard.type(delay=20) and triggers proper state
-        updates in Draft.js / ProseMirror style editors.
-        """
-        await locator.click(timeout=5000)
+        ph_sub = (placeholder_contains or "").strip()
+        text_sub = (text or "").strip()
+        cls_sub = (class_contains or "").strip().lower()
+        matched = None
+
+        if element_index is not None:
+            for el in self._last_elements:
+                if el.get("id") == element_index:
+                    matched = el
+                    break
+
+        if not matched and cls_sub:
+            for el in self._last_elements:
+                ch = (el.get("class_hint") or "").lower()
+                if cls_sub not in ch:
+                    continue
+                if ch == "active channel" or el.get("id") == 42:
+                    continue
+                if "content-edit" in ch or "content-input" in ch or "input-box" in ch:
+                    matched = el
+                    break
+            if not matched:
+                for el in self._last_elements:
+                    ch = (el.get("class_hint") or "").lower()
+                    if cls_sub in ch and "channel" not in ch and "side-bar" not in ch:
+                        matched = el
+                        break
+
+        if not matched:
+            for el in self._last_elements:
+                tag = (el.get("tag") or "").upper()
+                ph = (el.get("placeholder") or "") or ""
+                el_text = (el.get("text") or "") or ""
+                ch = (el.get("class_hint") or "").lower()
+                if ph_sub and ph_sub not in ph and ph_sub not in el_text:
+                    if not ("说" in ph_sub and ("content-edit" in ch or "input-box" in ch)):
+                        continue
+                if text_sub and text_sub not in el_text and text_sub not in ph:
+                    continue
+                if not ph_sub and not text_sub and not cls_sub:
+                    continue
+                if ph_sub or text_sub:
+                    if tag not in ("INPUT", "TEXTAREA") and not ph and not el_text:
+                        if "content-edit" not in ch and "input-box" not in ch:
+                            continue
+                matched = el
+                break
+
+        if not matched:
+            for el in self._last_elements:
+                ch = (el.get("class_hint") or "").lower()
+                ph = (el.get("placeholder") or "") or ""
+                el_text = (el.get("text") or "") or ""
+                if ph_sub and (ph_sub in ph or ph_sub in el_text):
+                    matched = el
+                    break
+                if "content-edit" in ch or "content-input" in ch:
+                    if ph_sub or "说" in el_text or "评论" in el_text or not ph_sub:
+                        matched = el
+                        break
+
+        if not matched:
+            raise RuntimeError(
+                f"fill_by_text_ref: no field matched placeholder_contains={ph_sub!r} "
+                f"class_contains={class_contains!r} element_index={element_index!r}. "
+                "Use observe; try class_contains=content-edit or element_index=# from list."
+            )
+
+        selector = matched.get("selector")
+        if selector and selector.lstrip().startswith("#") and len(selector) > 1:
+            sid = selector[1:]
+            if sid in ("all", "app", "root") or (sid.isalpha() and len(sid) < 5):
+                selector = None
+        if not selector and matched.get("id") is not None:
+            selector = f'[data-sr-id="{matched["id"]}"]'
+        if not selector:
+            raise RuntimeError("fill_by_text_ref: matched element has no selector (re-observe).")
+
+        info = await self.fill_editable_selector(selector, value)
+        return {
+            "selector": selector,
+            "target_selector": info.get("target_selector"),
+            "filled_length": len(value),
+            "placeholder": matched.get("placeholder"),
+            "element_index": matched.get("id"),
+        }
+
+    async def _insert_text_at_focus(self, text: str) -> None:
         cdp = await self._get_cdp()
-        # Ctrl+A (select all) then Backspace (clear)
         await cdp.send("Input.dispatchKeyEvent", {"type": "keyDown", "key": "a", "code": "KeyA", "modifiers": 2})
         await cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", "key": "a", "code": "KeyA", "modifiers": 2})
         await cdp.send("Input.dispatchKeyEvent", {"type": "keyDown", "key": "Backspace", "code": "Backspace"})
         await cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", "key": "Backspace", "code": "Backspace"})
-        # Insert all text at once
         await cdp.send("Input.insertText", {"text": text})
+
+    async def fill_editable_selector(self, selector: str, text: str) -> dict[str, Any]:
+        """Fill input/textarea/contenteditable; resolves nested editors (SPA comment boxes)."""
+        page = self._ensure_page()
+        info = await page.evaluate(_RESOLVE_EDITABLE_JS, selector)
+        if not info.get("found"):
+            raise RuntimeError(
+                f"fill_editable_selector: no editable target for {selector!r} "
+                f"({info.get('reason', 'not found')})"
+            )
+        if (info.get("w") or 0) < 2 or (info.get("h") or 0) < 2:
+            raise RuntimeError(f"fill_editable_selector: zero-size target for {selector!r}")
+
+        await self.click_at(info["x"], info["y"])
+        await page.evaluate(
+            """(sel) => {
+              const el = document.querySelector(sel);
+              if (el) { el.focus(); }
+            }""",
+            info.get("target_selector") or selector,
+        )
+        await self._insert_text_at_focus(text)
+        return info
+
+    async def fill_cdp(self, locator: Any, text: str) -> None:
+        """Fill via CDP insertText after CDP click (bypasses overlay hit-testing)."""
+        page = self._ensure_page()
+        selector = await locator.evaluate("""el => {
+          if (el.id) return '#' + CSS.escape(el.id);
+          var sid = el.getAttribute('data-sr-id');
+          if (sid) return '[data-sr-id="' + sid + '"]';
+          return null;
+        }""")
+        if selector:
+            await self.fill_editable_selector(selector, text)
+            return
+        await locator.evaluate("el => el.scrollIntoView({block: 'center'})")
+        box = await locator.bounding_box()
+        if box:
+            await self.click_at(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        await self._insert_text_at_focus(text)
 
     # -- End CDP helpers ---------------------------------------------------------
 
@@ -669,19 +1149,38 @@ class BrowserTool:
         page = self._ensure_page()
         locator = page.locator(selector).first
         timeout = timeout_ms or self.config.default_timeout_ms
-        # Draft.js / contenteditable: fill() doesn't update internal state,
-        # so publish buttons think the editor is empty. Use keyboard.type() instead.
-        is_ce = False
         try:
             is_ce = await locator.evaluate(
                 "el => el.contentEditable === 'true' || el.isContentEditable"
             )
         except Exception:
-            pass
-        if is_ce:
-            await self.fill_cdp(locator, text)
-        else:
+            is_ce = False
+        try:
+            has_child = await locator.evaluate(
+                """el => !!el.querySelector('textarea,input,[contenteditable="true"],[contenteditable=""]')"""
+            )
+        except Exception:
+            has_child = False
+        if is_ce or has_child:
+            await self.fill_editable_selector(selector, text)
+            return
+        try:
             await locator.fill(text, timeout=timeout)
+        except Exception as exc:
+            err = str(exc).lower()
+            if "not an <input>" in err or "contenteditable" in err or "not editable" in err:
+                await self.fill_editable_selector(selector, text)
+                return
+            if "not visible" not in err and "timeout" not in err:
+                raise
+            self.logger.info(
+                f"fill() failed for {selector} ({str(exc)[:120]}), trying editable resolver"
+            )
+            await self.fill_editable_selector(selector, text)
+
+    async def fill_via_cdp_selector(self, selector: str, text: str) -> None:
+        """Fill when Playwright fill fails visibility checks."""
+        await self.fill_editable_selector(selector, text)
 
     async def press(self, key: str) -> None:
         page = self._ensure_page()
@@ -795,6 +1294,127 @@ class BrowserTool:
         await page.screenshot(path=str(target_path), full_page=full_page)
         return target_path
 
+    @staticmethod
+    def _build_planner_snapshot_text(
+        full_snapshot: str,
+        elements: list[dict[str, Any]],
+        *,
+        max_chars: int,
+        vh: float,
+    ) -> str:
+        """Prefer viewport-relevant lines + tail (inputs/actions), not only doc-order prefix."""
+        lines = (full_snapshot or "").split("\n")
+        if not lines:
+            return ""
+
+        priority: list[str] = []
+        seen: set[str] = set()
+
+        def add(line: str) -> None:
+            s = line.strip()
+            if not s or s in seen:
+                return
+            seen.add(s)
+            priority.append(s)
+
+        action_markers = (
+            "engage", "interact", "like-wrapper", "collect-wrapper", "chat-wrapper",
+            "comment", "editable", "placeholder=", "发送", "submit",
+        )
+        skip_markers = (
+            "ICP备", "备案", "营业执照", "增值电信", "医疗器械", "互联网药品",
+            "违法不良", "举报中心", "有害信息", "网信算备", "个性化推荐算法",
+        )
+
+        for e in elements[: min(120, len(elements))]:
+            r = e.get("rect") or {}
+            cy = r.get("y", 0) + r.get("h", 0) / 2
+            if cy < 0 or cy > vh:
+                continue
+            t = (e.get("text") or "").strip()
+            ph = (e.get("placeholder") or "").strip()
+            ch = (e.get("class_hint") or "").strip()
+            if any(m in t for m in skip_markers):
+                continue
+            if t or ph or ch:
+                parts = [f"[el #{e.get('id', '?')}]"]
+                if t:
+                    parts.append(f'text="{t[:60]}"')
+                if ph:
+                    parts.append(f'placeholder="{ph[:40]}"')
+                if ch:
+                    parts.append(f"class={ch[:70]}")
+                add(" ".join(parts))
+
+        for e in elements:
+            ch = (e.get("class_hint") or "").lower()
+            if not any(h in ch for h in _PRIMARY_ACTION_BAR_HINTS):
+                continue
+            if "card-bottom" in ch:
+                continue
+            t = (e.get("text") or "").strip()
+            ph = (e.get("placeholder") or "").strip()
+            parts = [f"[primary-action #{e.get('id', '?')}]"]
+            if t:
+                parts.append(f'text="{t[:40]}"')
+            if ph:
+                parts.append(f'placeholder="{ph[:40]}"')
+            parts.append(f"class={ch[:80]}")
+            add(" ".join(parts))
+
+        for line in lines:
+            if any(m in line for m in skip_markers):
+                continue
+            low = line.lower()
+            if any(m in low for m in action_markers):
+                add(line)
+
+        for line in lines[-80:]:
+            if any(m in line for m in skip_markers):
+                continue
+            add(line)
+
+        for line in lines:
+            if any(m in line for m in skip_markers):
+                continue
+            add(line)
+
+        out: list[str] = []
+        total = 0
+        for line in priority:
+            if total + len(line) + 1 > max_chars:
+                break
+            out.append(line)
+            total += len(line) + 1
+        if not out:
+            return full_snapshot[:max_chars]
+        return "\n".join(out)
+
+    @staticmethod
+    def snapshot_trace_lines(snapshot: dict[str, Any] | None, limit: int = 6) -> list[str]:
+        """Short lines for ReAct trace after observe."""
+        if not snapshot:
+            return []
+        lines: list[str] = []
+        for e in (snapshot.get("interactive_elements") or [])[:limit]:
+            t = (e.get("text") or e.get("placeholder") or "")[:35]
+            ch = (e.get("class_hint") or "")[:45]
+            if t or ch:
+                lines.append(f"#{e.get('index')} {t or '(icon)'} class={ch}".strip())
+        st = snapshot.get("snapshot_text") or ""
+        for raw in st.split("\n"):
+            if not any(
+                k in raw.lower()
+                for k in ("engage", "editable", "collect-wrapper", "chat-wrapper", "placeholder=")
+            ):
+                continue
+            if "ICP" in raw or "备案" in raw:
+                continue
+            lines.append(raw.strip()[:100])
+            if len(lines) >= limit + 4:
+                break
+        return lines[: limit + 4]
+
     async def observe(self, max_text_chars: int = 1200, max_elements: int = 40) -> dict[str, Any]:
         """Return a compact DOM-derived page state for planners and logs.
 
@@ -810,13 +1430,31 @@ class BrowserTool:
         snapshot_text = result.get("snapshot", "")
         elements = result.get("elements", [])
         modals = result.get("modals", [])
-        self._last_elements = elements  # cache for click_by_text
+        vp = await page.evaluate("() => ({w: innerWidth, h: innerHeight})")
+        vw, vh = vp.get("w", 1280), vp.get("h", 800)
+        self._last_viewport_w = int(vw)
+        self._last_viewport_h = int(vh)
 
-        # Build compatibility fields so downstream code (human_checkpoint,
-        # executor, agent, planner) works without changes.
-        body_text = snapshot_text[:max_text_chars]
+        def _vp_score(e: dict[str, Any]) -> tuple[int, float, float]:
+            r = e.get("rect") or {}
+            x, y, w, h = r.get("x", 0), r.get("y", 0), r.get("w", 0), r.get("h", 0)
+            cx, cy = x + w / 2, y + h / 2
+            in_vp = 0 if (0 <= cx < vw and 0 <= cy < vh and w > 2 and h > 2) else 1
+            return (in_vp, cy, cx)
+
+        elements = sorted(elements, key=_vp_score)
+        self._attach_class_hints_from_snapshot(elements, snapshot_text)
+        self._last_elements = elements
+        self._last_snapshot_text = snapshot_text
+
+        planner_text = self._build_planner_snapshot_text(
+            snapshot_text, elements, max_chars=max(max_text_chars, 4000), vh=vh
+        )
+        body_text = planner_text[:max_text_chars] if max_text_chars < len(planner_text) else planner_text
+
         interactive_elements = []
         for e in elements[:max_elements]:
+            r = e.get("rect") or {}
             interactive_elements.append({
                 "index": e.get("id", 0),
                 "tag": (e.get("tag") or "").lower(),
@@ -824,18 +1462,52 @@ class BrowserTool:
                 "role": e.get("role"),
                 "aria_label": e.get("aria_label"),
                 "placeholder": e.get("placeholder"),
+                "class_hint": (e.get("class_hint") or "")[:80],
                 "title": None,
                 "disabled": False,
                 "href": e.get("href", ""),
                 "visible": True,
+                "rect": r,
+                "y_band": _y_band(r, vh),
             })
+
+        # Surface primary action-bar controls even if viewport sort pushed them down the list.
+        primary_ids = {
+            e.get("id")
+            for e in elements
+            if any(h in (e.get("class_hint") or "").lower() for h in _PRIMARY_ACTION_BAR_HINTS)
+            and "card-bottom" not in (e.get("class_hint") or "").lower()
+        }
+        existing = {x["index"] for x in interactive_elements}
+        for e in elements:
+            if e.get("id") not in primary_ids or e.get("id") in existing:
+                continue
+            r = e.get("rect") or {}
+            interactive_elements.append({
+                "index": e.get("id", 0),
+                "tag": (e.get("tag") or "").lower(),
+                "text": (e.get("text") or "")[:80],
+                "role": e.get("role"),
+                "aria_label": e.get("aria_label"),
+                "placeholder": e.get("placeholder"),
+                "class_hint": (e.get("class_hint") or "")[:80],
+                "title": None,
+                "disabled": False,
+                "href": e.get("href", ""),
+                "visible": True,
+                "rect": r,
+                "y_band": _y_band(r, vh),
+            })
+            existing.add(e.get("id"))
+            if len(interactive_elements) >= max_elements + 15:
+                break
 
         return {
             "url": page.url,
             "title": await page.title(),
-            "snapshot_text": snapshot_text,
+            "snapshot_text": planner_text,
+            "snapshot_text_full": snapshot_text,
             "elements": elements,
-            # Compat fields (same shape as before the refactoring)
             "body_text": body_text,
             "interactive_elements": interactive_elements,
             "modals": modals,

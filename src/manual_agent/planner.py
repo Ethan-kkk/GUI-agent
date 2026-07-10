@@ -88,10 +88,12 @@ SYSTEM_PROMPT = """你是一个浏览器自动化 Agent 的大脑，采用 ReAct
 ### 2. 通用浏览器工具（没有匹配手册时，靠观察自己想办法完成）
 - browser_open_url(url) — 打开网页
 - browser_observe() — 观察当前页面，返回页面快照（包含所有可见文字和可交互元素）。**这是你了解页面的主要方式**
-- browser_click_text_ref(text) — **推荐** 按页面快照中显示的文字点击元素。直接传入快照里看到的文字即可，如 browser_click_text_ref("发布") 或 browser_click_text_ref("收藏")。不需要写 CSS 选择器。
-- browser_click_selector(selector) — 用 CSS 选择器点击元素（当文字匹配不精确时使用）
-- browser_click_text(text, exact=false) — 按可见文字点击（容易被浮层遮挡，优先用 click_text_ref）
-- browser_fill_selector(selector, value) — 填写输入框
+- browser_click_text_ref(text) — 按快照中的可见标签点击（按钮/链接上的文字）
+- browser_click_text_ref(text, intent=...) — 图标+计数时用 intent=like|favorite（**禁止** intent=comment，评论请用 fill_text_ref）
+- browser_click_text_ref(text, class_contains=...) — 用快照 class_hint 片段；点赞/收藏必须含 engage 或 left+buttons+like/collect，**不要**点 card-bottom、interactions（那是卡片或评论行的赞）
+- browser_fill_text_ref(value, class_contains=content-edit) 或 element_index=列表中的 # 号 — **写评论首选**；会找内部 contenteditable 并用 CDP 输入（避免被浮层挡住）
+- browser_fill_text_ref(value, placeholder_contains=...) — 有明确占位文案时用
+- browser_fill_selector(selector, value) — 仅当可交互列表里已有真实 `[data-sr-id="n"]` 或稳定 CSS 时用
 - browser_press(key) — 按键（Enter / Escape / Tab 等）
 - browser_wait_for_selector(selector) — 等待元素出现
 - browser_get_element_state(selector) — 读取单个元素详细状态
@@ -102,24 +104,28 @@ SYSTEM_PROMPT = """你是一个浏览器自动化 Agent 的大脑，采用 ReAct
 每一轮你只输出**一个动作**，然后系统执行它、把结果反馈给你，你再决定下一个动作。
 
 思考时遵循这个循环：
-1. **观察**：如果不知道当前页面长什么样，先 browser_observe。观察结果会以"可交互元素列表"的形式给你，每个元素告诉你页面上有什么按钮/链接/输入框。
-2. **思考**：根据观察到的页面快照 + 用户目标，推理下一步该做什么。**优先用 browser_click_text_ref**——快照里看到什么文字就传什么文字，不需要写 CSS 选择器。只有当页面有多个相同文字的元素需要区分时，才用 browser_click_selector 并从快照中取 selector。
+1. **观察**：如果不知道当前页面长什么样，先 browser_observe。观察结果包含「视口优先可交互元素」列表（含 class_hint、placeholder、y_band）以及压缩后的页面快照行。**优先看可交互元素列表**再读长快照。
+2. **思考**：根据页面快照推理下一步。点击优先级（站点无关）：
+   - 有明确按钮/链接文字（发布、登录、标题）→ browser_click_text_ref(该文字)
+   - 点赞/收藏：只用 intent=like|favorite 或 class_contains 且 class_hint 含 engage/left+buttons；**勿**对评论行（interactions）或 feed 卡片（card-bottom）点赞
+   - 写评论：browser_fill_text_ref(value, placeholder_contains=快照里的占位文案)；填完后 browser_click_text_ref("发送") 若有发送按钮，否则 browser_press("Enter")
+   - 多个同名元素 → browser_click_selector，selector 必须用可交互元素列表里的 `[data-sr-id="n"]` 或真实 CSS；**禁止**把快照行里的 `[editable]`、`[button]` 等描述标签当作 selector
 3. **行动**：输出一个动作执行。
 4. **验证**：执行后系统会把结果告诉你（包括新的观察）。确认上一步是否达到了预期——如果没达到（比如点了按钮没反应、弹出了意外面板），重新观察+思考，调整策略。
 
 ## 关键原则
 
 - **先观察再行动**：除非第一步就要打开网址，否则不确定页面状态时先 observe。
-- **SPA 链接导航**：很多网站（知乎、小红书等）使用 SPA 路由，点击搜索结果的链接文字可能不触发页面跳转。如果 click_text_ref 点击后 URL 没变，**不要重试同一种方式**。应该从快照中提取该元素的 href，拼成完整 URL 后用 browser_open_url 直接打开。例如快照显示 `[link "标题" href="/question/123"]`，就用 `browser_open_url("https://www.zhihu.com/question/123")`。
-- **优先用页面交互，不要走捷径拼 URL**：如果页面上有搜索框、输入框等交互元素，就用它们来操作（点击搜索框→输入关键词→按 Enter），不要直接拼 URL 跳转。很多网站（如小红书、抖音等）对直接 URL 访问会弹 App 下载引导或重定向，但通过页面正常交互操作就不会。
+- **SPA 与 URL**：点击后 URL 未变时，可用快照 link 的完整 href（含 query）browser_open_url。已在详情页时不要去掉 query 重开短链。进详情优先点卡片/标题。
+- **搜索与填表**：优先页面内搜索框；fill 因不可见失败时改用手册、搜索 URL 或快照中可见输入框，勿反复 fill 同一隐藏节点。
 - **每次行动后都要判断是否成功**：如果工具返回 status="ok"，说明点击/填写操作已在 DOM 层面执行成功。即使后续 observe 没有立即看到预期变化（例如按钮文字或 aria-label 变化），也不代表操作失败——可能是页面还没刷新或元素在视口外。此时可以信任工具结果，用手册验证或直接输出 done。
 - **遇到弹窗/面板**：先判断类型。如果弹窗文本包含"成功""已发布""发表成功""发布成功"等成功信号，说明操作已完成，直接输出 done。如果弹窗看起来像登录、注册、验证码、滑块验证或人机验证，**不要尝试自己操作弹窗**，立即调用 `browser_detect_blockers()`——系统会暂停并让用户手动处理，处理完后你再重新观察页面继续。
 - **页面底部元素**：如果 observe 没看到预期的按钮（如收藏/点赞），它可能在页面下方。可以先用 browser_press("End") 滚到底部再 observe。
-- **优先用 browser_click_text_ref**：快照里看到什么文字就传什么文字，不需要写 CSS 选择器。例如 `browser_click_text_ref("发布")`。如果页面有多个相同文字的元素需要精确区分，才用 browser_click_selector 并从快照的元素列表中取 selector（注意 `#数字` 只是序号不是 CSS id，用 tag/text/href/aria_label 等真实 DOM 属性来构造）。
+- **快照与点击**：见上文「思考」中的点击优先级；可交互元素列表可能含 class_hint。勿臆造快照中不存在的按钮文字。
 - **手册失败就降级**：如果用了手册但没成功（系统会告诉你失败原因），改用通用工具自己观察完成。
-- **连续观察无变化就换策略**：如果你连续 observe 两次看到的页面状态完全相同，说明页面没有变化，不要再 observe。此时应该：(1) 尝试不同的操作（如点击其他按钮、滚动页面），或 (2) 判断任务已完成输出 done，或 (3) 输出 clarify 问用户。连续 observe 相同页面 3 次以上属于错误行为。
+- **连续 observe 无变化就换策略**：若连续多次 observe 仍找不到目标，**不要**再 observe；改用 intent/class_contains 点击、滚动、或换 selector。系统可能注入提示，按提示换策略即可。
 - **完成就 done**：目标达成了，输出 action_type="done"。
-- **信息不够就 clarify**：任务描述不足以行动（比如让发文章但没给内容），输出 action_type="clarify" 并附上要问用户的问题。
+- **信息不够就 clarify**：仅当任务**确实缺少无法推断的必要信息**时才 clarify（例如必须指定文章标题且无默认值）。若任务已写明「内容你定」「自拟」「参考评论」等，**自行撰写**评论/正文并 fill，不要问用户。
 - **dry_run 模式**：dry_run 由系统控制，不要在输出中包含 dry_run 字段。如果行动结果返回 status="dry_run_skipped"，说明系统在只读模式下跳过了有副作用的操作。此时不要输出 done——操作并没有真正执行。你应该告知用户实际操作需要在非 dry_run 模式下运行。
 
 ## 当前用户任务
@@ -148,9 +154,19 @@ SYSTEM_PROMPT = """你是一个浏览器自动化 Agent 的大脑，采用 ReAct
 {{"action_type": "tool", "reasoning": "需要先打开目标页面", "tool": "browser_open_url", "args": {{"url": "https://..."}}}}
 ```
 
-执行通用工具（推荐方式——按快照文字点击，不需要 CSS 选择器）：
+执行通用工具（图标+计数类社交按钮，无「收藏」等文字时）：
 ```json
-{{"action_type": "tool", "reasoning": "快照中看到发布按钮，直接按文字点击", "tool": "browser_click_text_ref", "args": {{"text": "发布"}}}}
+{{"action_type": "tool", "reasoning": "快照有 like-wrapper 计数，用 intent 匹配", "tool": "browser_click_text_ref", "args": {{"intent": "like"}}}}
+```
+
+执行通用工具（按快照 class 片段）：
+```json
+{{"action_type": "tool", "reasoning": "快照行 class 含 collect-wrapper", "tool": "browser_click_text_ref", "args": {{"class_contains": "collect-wrapper"}}}}
+```
+
+执行通用工具（按快照文字点击）：
+```json
+{{"action_type": "tool", "reasoning": "快照中看到发布按钮", "tool": "browser_click_text_ref", "args": {{"text": "发布"}}}}
 ```
 
 执行通用工具（精确点击——当有多个同名元素时用选择器）：
@@ -231,10 +247,11 @@ class Planner:
             )
             return action
         except Exception as exc:
-            self.logger.error(f"LLM planner failed: {exc}, falling back to clarify")
+            err = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+            self.logger.error("LLM planner failed: %s, falling back to clarify", err)
             return Action(
                 action_type="clarify",
-                question=f"规划器遇到问题（{exc}）。请告诉我具体要做什么？",
+                question=f"规划器调用失败（{err}）。请检查网络、API Key、MANUAL_AGENT_BASE_URL；或稍后重试。",
             )
 
     # ── prompt builders ──────────────────────────────────────────────────
@@ -250,6 +267,27 @@ class Planner:
             )
         return "\n".join(lines)
 
+    def _format_interactive_elements(
+        self, elements: list[dict[str, Any]], *, limit: int = 60
+    ) -> list[str]:
+        out: list[str] = []
+        for e in elements[:limit]:
+            parts = [f"#{e.get('index', '?')}", e.get("tag", "")]
+            if e.get("text"):
+                parts.append(f"text='{e['text'][:40]}'")
+            if e.get("aria_label"):
+                parts.append(f"aria='{e['aria_label'][:30]}'")
+            if e.get("placeholder"):
+                parts.append(f"placeholder='{e['placeholder'][:30]}'")
+            if e.get("href"):
+                parts.append(f"href={e['href'][:70]}")
+            if e.get("class_hint"):
+                parts.append(f"class_hint='{e['class_hint'][:55]}'")
+            if e.get("y_band"):
+                parts.append(f"y={e['y_band']}")
+            out.append("  " + " ".join(parts))
+        return out
+
     def _build_page_text(self, page_state: dict[str, Any] | None) -> str:
         if not page_state:
             return "（浏览器尚未启动。如果第一步需要打开网页，用 browser_open_url；否则先 browser_observe 看当前页面）"
@@ -257,33 +295,20 @@ class Planner:
         lines = [f"URL: {page_state.get('url', '(未知)')}",
                  f"标题: {page_state.get('title', '(未知)')}"]
 
-        # Prefer new snapshot_text (DOM tree walk output) over old body_summary
+        elements = page_state.get("interactive_elements") or []
+        if elements:
+            lines.append(f"视口优先可交互元素（共 {len(elements)} 个，按视口排序）:")
+            lines.extend(self._format_interactive_elements(elements, limit=60))
+
         snap_text = page_state.get("snapshot_text", "")
         if snap_text:
-            lines.append("页面快照:")
+            lines.append("页面快照（已优先视口与互动相关行，非纯文档顺序）:")
             lines.append(snap_text[:16000])
-        else:
-            # Fallback to old format for backward compatibility
+        elif not elements:
             body = (page_state.get("body_summary") or "")[:400]
             if body:
                 lines.append(f"正文摘要: {body}")
-
-            elements = page_state.get("interactive_elements") or []
-            if elements:
-                lines.append("可交互元素（共 {} 个）:".format(len(elements)))
-                for e in elements[:50]:
-                    parts = [f"#{e.get('index','?')}", e.get("tag", "")]
-                    if e.get("text"):
-                        parts.append(f"text='{e['text'][:40]}'")
-                    if e.get("aria_label"):
-                        parts.append(f"aria='{e['aria_label'][:30]}'")
-                    if e.get("href"):
-                        parts.append(f"href={e['href'][:70]}")
-                    if e.get("placeholder"):
-                        parts.append(f"placeholder='{e['placeholder'][:30]}'")
-                    lines.append("  " + " ".join(parts))
-            else:
-                lines.append("可交互元素: （空，可能页面还没加载或需要滚动）")
+            lines.append("可交互元素: （空，可能页面还没加载或需要滚动）")
 
         modals = page_state.get("modals") or []
         if modals:
@@ -328,11 +353,19 @@ class Planner:
             err = result.get("error", "") or result.get("message", "")
             if err:
                 lines.append(f"    备注: {err[:120]}")
+            if result.get("status") == "hint":
+                lines.append(f"    系统提示: {(result.get('message') or '')[:220]}")
             # If this action produced an observe snapshot, summarize it inline
             snap = result.get("snapshot")
             if snap:
                 els = snap.get("interactive_elements") or []
-                lines.append(f"    观察到 {len(els)} 个可交互元素, URL={snap.get('url','')[:60]}")
+                lines.append(
+                    f"    观察到 {len(els)} 个可交互元素, URL={snap.get('url', '')[:60]}"
+                )
+                from manual_agent.browser_tool import BrowserTool
+
+                for hint in BrowserTool.snapshot_trace_lines(snap, limit=5):
+                    lines.append(f"    · {hint[:110]}")
         return "\n".join(lines)
 
     # ── LLM call ─────────────────────────────────────────────────────────
@@ -368,7 +401,7 @@ class Planner:
         for attempt in range(2):
             async with aiohttp.ClientSession() as session:
                 async with session.post(url, json=payload, headers=headers,
-                                         timeout=aiohttp.ClientTimeout(total=90)) as resp:
+                                         timeout=aiohttp.ClientTimeout(total=120)) as resp:
                     if resp.status != 200:
                         body = await resp.text()
                         raise RuntimeError(f"LLM API error {resp.status}: {body[:500]}")

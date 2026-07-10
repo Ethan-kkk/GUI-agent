@@ -226,6 +226,7 @@ class Agent:
         self.logger.info(f"Agent starting (mode={'react-no-manual' if self.options.no_manual else 'react'}): task={task[:120]}")
 
         task_done = False
+        exit_status = "failed"
         while ctx.round < self.options.max_rounds:
             ctx.round += 1
             self.logger.info(f"Round {ctx.round}")
@@ -247,21 +248,56 @@ class Agent:
             except Exception as exc:
                 self.logger.error(f"Planner crashed: {exc}")
                 ctx.record_error({"round": ctx.round, "phase": "plan", "error": str(exc)})
-                break
+                fb = self._fallback_first_action(task, manual_catalog)
+                if fb and ctx.round == 1 and not ctx.trace:
+                    self.logger.warning("Planner exception; using deterministic first action")
+                    action = fb
+                else:
+                    exit_status = "failed"
+                    break
+
+            if (
+                action.action_type == "clarify"
+                and ctx.round == 1
+                and not ctx.trace
+                and action.question
+                and ("规划器调用失败" in action.question or "LLM" in action.question)
+            ):
+                fb = self._fallback_first_action(task, manual_catalog)
+                if fb:
+                    self.logger.warning("LLM unavailable on round 1; using deterministic first action")
+                    action = fb
 
             # ── 4. Handle terminal actions ───────────────────────────────
             if action.action_type == "done":
                 self.logger.info(f"Planner signals done: {action.reasoning[:100]}")
                 task_done = True
+                exit_status = "done"
                 break
 
             if action.action_type == "clarify":
                 answer = await self.interaction.ask(action.question or "请提供更多信息")
                 if not answer:
-                    ctx.record_error({"round": ctx.round, "phase": "clarify",
-                                      "error": f"Planner asked: {action.question}"})
-                    self.logger.info(f"Clarify needed, no interaction: {action.question}")
-                    break
+                    # Non-interactive / empty stdin: do not kill the run; let planner retry with task context
+                    self.logger.info(
+                        f"Clarify skipped (no user input): {action.question}"
+                    )
+                    ctx.trace.append({
+                        "action": {
+                            "action_type": "clarify",
+                            "reasoning": action.reasoning,
+                            "question": action.question,
+                        },
+                        "result": {
+                            "status": "needs_input",
+                            "answered": "",
+                            "message": (
+                                "用户未在终端回答。若原任务已允许你自拟内容（如「内容你定」「参考其他评论」），"
+                                "请自行生成评论/正文并继续执行，不要再次 clarify。"
+                            ),
+                        },
+                    })
+                    continue
                 ctx.add_user_input(answer)
                 # Record the clarify action in trace so planner sees it answered
                 ctx.trace.append({"action": {"action_type": "clarify", "reasoning": action.reasoning,
@@ -306,26 +342,47 @@ class Agent:
                     result.get("message") or "操作被拦截，请在浏览器中手动处理后继续",
                     Path(result["screenshot_path"]) if result.get("screenshot_path") else None,
                 )
+                if ctx.trace:
+                    ctx.trace[-1]["result"]["human_handled"] = True
+                    ctx.trace[-1]["result"]["message"] = (
+                        (result.get("message") or "已暂停等待人工处理")
+                        + "。若你已在浏览器中完成登录/验证，请继续执行任务，不要重复 detect_blockers。"
+                    )
             elif status == "needs_input":
                 answer = await self.interaction.ask(result.get("question") or "请提供更多信息")
                 if answer:
                     ctx.add_user_input(answer)
             elif status == "failed":
+                err = result.get("error") or result.get("message") or ""
                 ctx.record_error({"round": ctx.round, "action": action.action_type,
-                                  "error": result.get("error", "")})
-                self.logger.warning(f"Action failed: {result.get('error','')[:120]}")
+                                  "error": err})
+                self.logger.warning(f"Action failed: {err[:120]}")
 
             # If a manual action succeeded, record it as completed
             if status == "ok" and action.action_type == "manual":
                 ctx.completed_manuals.append(action.manual_name)
 
-            # Detect stuck loop: same error 3 times in a row
             if self._is_stuck(ctx):
-                self.logger.info("Detected stuck loop (same error 3x) — stopping.")
-                break
+                last = ctx.trace[-1] if ctx.trace else {}
+                if last.get("action", {}).get("action_type") != "system":
+                    self.logger.info(
+                        "Detected repeated failures — injecting hint for planner (not stopping)."
+                    )
+                    ctx.trace.append({
+                        "action": {"action_type": "system", "reasoning": "stuck guard"},
+                        "result": {
+                            "status": "hint",
+                            "message": (
+                                "系统提示：已连续多次失败或空转观察。请换策略："
+                                "用 intent=like/favorite/comment 或 class_contains 点击；"
+                                "用 data-sr-id 选择器；不要连续 observe；"
+                                "不要去掉 URL 查询参数重开当前页。"
+                            ),
+                        },
+                    })
 
-        # ── Post-loop: maybe create candidate from successful ReAct run ──
         candidates: list[dict[str, Any]] = []
+        # ── Post-loop: maybe create candidate from successful ReAct run ──
         if task_done and self.options.no_manual is False:
             try:
                 c = await self._maybe_create_candidate(task, ctx)
@@ -350,6 +407,11 @@ class Agent:
             except Exception as exc:
                 self.logger.warning(f"Failed to create candidate: {exc}")
 
+        if task_done:
+            exit_status = "done"
+        elif ctx.round >= self.options.max_rounds:
+            exit_status = "max_rounds"
+
         await self.interaction.notify(
             "任务完成。" if task_done else
             f"任务未完成（{len(ctx.errors)} 个错误，已达最大轮数或中断）。"
@@ -364,7 +426,7 @@ class Agent:
             candidates_created=candidates,
             errors=ctx.errors,
             token_usage=dict(self.planner.token_usage),
-            status="done" if task_done else ("blocked" if ctx.errors else "failed"),
+            status=exit_status,
             mode="react" if not self.options.no_manual else "react-no-manual",
         )
 
@@ -390,26 +452,26 @@ class Agent:
                     "href": (e.get("href") or "")[:100],
                     "aria_label": (e.get("aria_label") or "")[:40],
                     "placeholder": (e.get("placeholder") or "")[:30],
+                    "class_hint": (e.get("class_hint") or "")[:60],
+                    "y_band": e.get("y_band"),
                 }
-                for e in elements[:50]
+                for e in elements[:80]
             ],
         }
 
     def _is_stuck(self, ctx: AgentContext) -> bool:
-        """True if the agent is stuck: same error 3x, or 3+ consecutive observes with no change."""
-        # Original: same error 3 times in a row
+        """Heuristic: repeated identical errors (observe-only no longer stops the run)."""
         errs = [e.get("error", "") for e in ctx.errors[-3:]]
         if len(errs) == 3 and errs[0] and errs[0] == errs[1] == errs[2]:
             return True
-        # New: 3+ consecutive observe actions (page not changing)
-        recent = ctx.trace[-3:]
-        if len(recent) == 3:
-            all_observe = all(
-                t.get("action", {}).get("action_type") == "observe"
-                for t in recent
+        recent = ctx.trace[-4:]
+        if len(recent) >= 4:
+            obs = sum(
+                1 for t in recent
+                if t.get("action", {}).get("action_type") == "observe"
             )
-            if all_observe:
-                self.logger.info("Stuck: 3 consecutive observe actions with no progress")
+            if obs >= 4:
+                self.logger.info("Stuck heuristic: 4+ observe in last 4 trace entries")
                 return True
         return False
 
@@ -508,6 +570,48 @@ class Agent:
             return None
 
     # ── helpers ──────────────────────────────────────────────────────────
+
+    def _fallback_first_action(
+        self, task: str, manual_catalog: list[dict[str, Any]]
+    ) -> Action | None:
+        """When LLM fails on round 1, start with a manual or observe (no site-specific code)."""
+        import re
+
+        if manual_catalog and ("搜索" in task or "search" in task.lower()):
+            keyword = ""
+            m = re.search(r"搜索\s*([^，。；\s]+)", task)
+            if m:
+                keyword = m.group(1).strip("「」\"'（）()")
+            chosen = None
+            for entry in manual_catalog:
+                mid = entry.get("manual_name", "")
+                desc = entry.get("description", "")
+                if "search" in mid.lower() or "搜索" in desc:
+                    if "video" in mid.lower() and ("图文" in task or "文章" in task):
+                        continue
+                    if "video" not in mid.lower() or "视频" in task:
+                        chosen = mid
+                        if "notes" in mid.lower() or "图文" in desc:
+                            break
+            if not chosen:
+                for entry in manual_catalog:
+                    mid = entry.get("manual_name", "")
+                    if "search" in mid.lower():
+                        chosen = mid
+                        break
+            if chosen and keyword:
+                return Action(
+                    action_type="manual",
+                    reasoning="planner fallback: search manual",
+                    manual_name=chosen,
+                    manual_args={"keyword": keyword},
+                )
+        return Action(
+            action_type="observe",
+            reasoning="planner fallback: observe current page",
+            tool="browser_observe",
+            args={},
+        )
 
     def _build_manual_catalog(self) -> list[dict[str, Any]]:
         catalog: list[dict[str, Any]] = []

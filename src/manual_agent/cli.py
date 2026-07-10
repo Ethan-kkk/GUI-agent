@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from manual_agent.agent import Agent, AgentOptions, CliInteraction
+from manual_agent.agent import Agent, AgentOptions, CliInteraction, CallbackInteraction
 
 
 def _add_task_args(parser: argparse.ArgumentParser) -> None:
@@ -48,6 +48,8 @@ def _add_task_args(parser: argparse.ArgumentParser) -> None:
                         help="任务结束后保持浏览器打开，方便观察结果")
     parser.add_argument("--auto-apply-manuals", action="store_true",
                         help="任务成功后自动沉淀手册（仅新手册，不覆盖已有手册）")
+    parser.add_argument("--non-interactive", action="store_true",
+                        help="无人值守：验证码/暂停时不等待 stdin（自动化跑批用）")
 
 
 async def _run_task(args: argparse.Namespace) -> None:
@@ -58,6 +60,11 @@ async def _run_task(args: argparse.Namespace) -> None:
 
     dry_run = not args.no_dry_run
 
+    interaction = CallbackInteraction(
+        on_pause=lambda msg, path=None: None,
+        on_ask=lambda q: "",
+    ) if getattr(args, "non_interactive", False) else CliInteraction()
+
     options = AgentOptions(
         dry_run=dry_run,
         explicit_publish=args.explicit_publish,
@@ -67,7 +74,7 @@ async def _run_task(args: argparse.Namespace) -> None:
         user_data_dir=args.user_data_dir or Path(".browser-data/manual-agent"),
         timeout_ms=args.timeout_ms,
         max_rounds=args.max_rounds,
-        interaction=CliInteraction(),
+        interaction=interaction,
         no_manual=args.no_manual,
         auto_apply_manuals=args.auto_apply_manuals,
     )
@@ -82,7 +89,15 @@ async def _run_task(args: argparse.Namespace) -> None:
         print()
         result = await agent.run(task)
         print(f"\n{'='*60}")
-        print(f"状态: {'成功' if result.success else '失败' if result.errors else '需要人工'}")
+        if result.success:
+            status_line = "成功"
+        elif result.status == "max_rounds":
+            status_line = f"未完全完成（已达 {result.rounds} 轮上限）"
+        elif result.errors:
+            status_line = "失败"
+        else:
+            status_line = "未完全完成"
+        print(f"状态: {status_line}")
         print(f"轮数: {result.rounds}")
         print(f"耗时: {result.duration_seconds:.1f}s")
         if result.token_usage:

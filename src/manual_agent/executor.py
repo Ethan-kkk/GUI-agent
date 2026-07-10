@@ -26,6 +26,11 @@ from manual_agent.manual_executor import ManualRunConfig, ManualRunner
 from manual_agent.manual_manager import ManualManager
 
 
+OBSERVE_MAX_TEXT_CHARS = 6000
+OBSERVE_MAX_ELEMENTS = 120
+GET_ELEMENT_STATE_TIMEOUT_MS = 5000
+
+
 # ── Status ───────────────────────────────────────────────────────────────────
 
 class StepStatus(Enum):
@@ -118,13 +123,22 @@ class Executor:
         try:
             if atype == "observe":
                 await self.browser.start()
-                snap = await self.browser.observe(max_text_chars=1200, max_elements=80)
+                snap = await self.browser.observe(
+                    max_text_chars=OBSERVE_MAX_TEXT_CHARS,
+                    max_elements=OBSERVE_MAX_ELEMENTS,
+                )
                 return {"status": "ok", "snapshot": snap}
 
             if atype == "tool":
                 # In dry_run mode, skip tools that have side effects
-                SIDE_EFFECT_TOOLS = {"browser_click_selector", "browser_click_text",
-                                     "browser_fill_selector", "browser_press"}
+                SIDE_EFFECT_TOOLS = {
+                    "browser_click_selector",
+                    "browser_click_text",
+                    "browser_click_text_ref",
+                    "browser_fill_selector",
+                    "browser_fill_text_ref",
+                    "browser_press",
+                }
                 is_dry = getattr(options, "dry_run", False) if options else False
                 if is_dry and action.tool in SIDE_EFFECT_TOOLS:
                     self.logger.info(f"dry_run: would execute {action.tool} args={action.args}")
@@ -141,11 +155,15 @@ class Executor:
                 # Auto-observe after side-effect tools so planner sees fresh state
                 if action.tool in ("browser_open_url", "browser_click_selector",
                                    "browser_click_text", "browser_click_text_ref",
-                                   "browser_press", "browser_fill_selector"):
+                                   "browser_press", "browser_fill_selector",
+                                   "browser_fill_text_ref"):
                     import asyncio
                     await asyncio.sleep(0.3)  # let animations/transitions settle
                     try:
-                        snap = await self.browser.observe(max_text_chars=1200, max_elements=80)
+                        snap = await self.browser.observe(
+                            max_text_chars=OBSERVE_MAX_TEXT_CHARS,
+                            max_elements=OBSERVE_MAX_ELEMENTS,
+                        )
                         trace["snapshot"] = snap
                     except Exception:
                         pass  # observe failed — still return the action result
@@ -164,7 +182,10 @@ class Executor:
                 import asyncio
                 await asyncio.sleep(0.3)
                 try:
-                    snap = await self.browser.observe(max_text_chars=1200, max_elements=80)
+                    snap = await self.browser.observe(
+                    max_text_chars=OBSERVE_MAX_TEXT_CHARS,
+                    max_elements=OBSERVE_MAX_ELEMENTS,
+                )
                     trace["snapshot"] = snap
                 except Exception:
                     pass
@@ -207,6 +228,8 @@ class Executor:
             "status": status_map.get(result.status, "failed"),
             "message": result.message,
         }
+        if result.status == StepStatus.FAILED and result.message:
+            out["error"] = result.message
         if result.metadata:
             # If this was an observe, surface the snapshot directly
             if isinstance(result.metadata, dict) and "snapshot" in result.metadata:
@@ -327,8 +350,8 @@ class Executor:
 
         elif tool_name == "browser_observe":
             snapshot = await self.browser.observe(
-                max_text_chars=args.get("max_text_chars", 1200),
-                max_elements=args.get("max_elements", 60),
+                max_text_chars=args.get("max_text_chars", OBSERVE_MAX_TEXT_CHARS),
+                max_elements=args.get("max_elements", OBSERVE_MAX_ELEMENTS),
             )
             return ExecutionResult(
                 status=StepStatus.OK,
@@ -347,7 +370,11 @@ class Executor:
 
         elif tool_name == "browser_click_text_ref":
             text = args.get("text", "")
-            info = await self.browser.click_by_text(text)
+            info = await self.browser.click_by_text(
+                text,
+                class_contains=args.get("class_contains"),
+                intent=args.get("intent"),
+            )
             return ExecutionResult(
                 status=StepStatus.OK,
                 metadata={"clicked_text": text, "element_info": info},
@@ -361,6 +388,21 @@ class Executor:
                 status=StepStatus.OK,
                 metadata={"selector_used": selector},
                 selectors_used=[selector],
+            )
+
+        elif tool_name == "browser_fill_text_ref":
+            value = args.get("value", "")
+            info = await self.browser.fill_by_text_ref(
+                value,
+                text=args.get("text", ""),
+                placeholder_contains=args.get("placeholder_contains", ""),
+                class_contains=args.get("class_contains", ""),
+                element_index=args.get("element_index"),
+            )
+            return ExecutionResult(
+                status=StepStatus.OK,
+                metadata={"fill_text_ref": info},
+                selectors_used=[info.get("selector", "")],
             )
 
         elif tool_name == "browser_fill_selector":
@@ -388,7 +430,8 @@ class Executor:
 
         elif tool_name == "browser_get_element_state":
             selector = args.get("selector", "")
-            state = await self.browser.get_element_state(selector)
+            timeout_ms = args.get("timeout_ms", GET_ELEMENT_STATE_TIMEOUT_MS)
+            state = await self.browser.get_element_state(selector, timeout_ms=timeout_ms)
             return ExecutionResult(
                 status=StepStatus.OK,
                 metadata={"element_state": state},
