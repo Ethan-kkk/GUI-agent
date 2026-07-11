@@ -1,0 +1,75 @@
+{
+  "size": "30",
+  "line": 1,
+  "window": {
+    "attached": true,
+    "launched": false,
+    "path": "C:\\Program Files (x86)\\WPS Office\\12.1.0.26895\\office6\\wps.exe",
+    "window_name": "_blank_seed.docx - WPS Office",
+    "class_name": "KPromeMainWindow",
+    "is_document": true,
+    "method": "attach_existing"
+  },
+  "selection": {
+    "line": 1,
+    "method": "ctrl_home_down_home",
+    "selected": "line",
+    "keys": "Shift+End"
+  },
+  "dialog_open": true,
+  "dialog_interesting_count": 35,
+  "size_control_how": "Name=FontSize",
+  "fill": {
+    "size": "30",
+    "steps": [
+      "click",
+      "clipboard_err:(6, 'SetClipboardData', '句柄无效。')",
+      "sendkeys",
+      "force_sendkeys"
+    ],
+    "current_value": null,
+    "filled_via": "sendkeys+force"
+  },
+  "ok_click": {
+    "ok": true,
+    "name": "确定",
+    "selector_used": "Name=确定,ControlType=Button"
+  },
+  "save": {
+    "path": "D:\\programming\\fagougou\\GUI-agent\\artifacts\\wps\\font_size_30.docx",
+    "file_type": "docx",
+    "exists": true,
+    "type_info": {
+      "file_type": "docx",
+      "list_item": "Microsoft Word 文件(*.docx)",
+      "method": "SelectionItem",
+      "name": "Microsoft Word 文件(*.docx)"
+    },
+    "path_info": {
+      "path": "D:\\programming\\fagougou\\GUI-agent\\artifacts\\wps\\font_size_30.docx",
+      "filled_via": "clipboard",
+      "current_value": "D:\\programming\\fagougou\\GUI-agent\\artifacts\\wps\\font_size_30.docx"
+    },
+    "click_info": {
+      "method": "Invoke",
+      "name": "保存(S)",
+      "selector": "Name=保存(S),ControlType=Button"
+    },
+    "open_info": {
+      "opened_with": "F12"
+    },
+    "confirmed_overwrite": null,
+    "size": 10279
+  },
+  "ooxml": {
+    "sz_half_points": [
+      60
+    ],
+    "sz_points": [
+      30.0
+    ],
+    "has_30pt": true,
+    "sample_text": "字号探针目标30磅第二行保持默认"
+  },
+  "success": true
+}
