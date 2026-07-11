@@ -772,7 +772,8 @@ class DesktopTool:
         """Select a range then apply a named format hotkey.
 
         action: bold|italic|underline|align_center|align_left|align_right|
-                align_justify|font_grow|font_shrink|bullet|heading1
+                align_justify|font_grow|font_shrink|bullet|heading1|heading2|heading3|
+                indent_increase|indent_decrease
         select: line|paragraph|all|none
         line: 1-based visual line when select=line (default 1)
         paragraph: 1-based paragraph when select=paragraph (uses Ctrl+Down)
@@ -793,6 +794,11 @@ class DesktopTool:
             "heading1": "Ctrl+Alt+1",
             "heading2": "Ctrl+Alt+2",
             "heading3": "Ctrl+Alt+3",
+            # Ribbon tooltip on WPS 12 CN (2026-07-11)
+            "indent_increase": "Shift+Alt+.",
+            "indent_decrease": "Shift+Alt+,",
+            "increase_indent": "Shift+Alt+.",
+            "decrease_indent": "Shift+Alt+,",
         }
         key = (action or "").strip().lower()
         if key not in hotkeys:
@@ -817,7 +823,7 @@ class DesktopTool:
                 self.focus_document()
             selection = {"selected": "none"}
         else:
-            raise ValueError(f"Unknown select mode {select!r}; use line|all|none")
+            raise ValueError(f"Unknown select mode {select!r}; use line|paragraph|all|none")
 
         pressed = self.press(hotkeys[key], wait_s=0.1)
         time.sleep(0.08)

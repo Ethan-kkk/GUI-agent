@@ -163,7 +163,12 @@ OOXML 解析 `format_matrix.docx` 确认：`bold_runs=2, italic_runs=1, underlin
 | `wps/set_alignment.yaml` | 对齐（center/left/right） | `desktop_apply_format` |
 | `wps/apply_list.yaml` | 项目符号 | `desktop_apply_format` |
 | `wps/grow_font.yaml` | 增大字号 | `desktop_apply_format` |
+| `wps/shrink_font.yaml` | 减小字号 | `desktop_apply_format` |
+| `wps/apply_underline.yaml` | 下划线 | `desktop_apply_format` |
+| `wps/apply_heading.yaml` | 标题 1/2/3 | `desktop_apply_format` |
+| `wps/set_indent.yaml` | 增减缩进 | `desktop_apply_format` |
 | `wps/set_font_size.yaml` | **绝对字号（磅）** | `desktop_set_font_size` → `set_wps_font_size` |
+| `wps/set_font_name.yaml` | **中文字体名** | `desktop_set_font_name` → `set_wps_font_name` |
 | `wps/format_styles.yaml` | 组合意图（标题粗+列表） | `manual_run` 嵌套上面 |
 
 编排型 benchmark（`stage2_benchmark`）**不在 manuals/**，已在 `experiments/wps_stage2_run.py`。
@@ -265,7 +270,8 @@ Dry-run 验证通过：`python experiments/wps_stage2_run.py --dry-run` → PASS
 - [x] manuals：`open_writer` / `new_document` / `save_document` / `export_pdf`（意图级）  
 - [x] ManualRunner `desktop_*`（含 `desktop_new_blank_document` / `desktop_apply_format` / `desktop_select_line`）  
 - [x] 格式矩阵：9/9 快捷键全通过，任意行可选中  
-- [x] 意图手册：`apply_bold` / `set_alignment` / `apply_italic` / `apply_list` / `grow_font`  
+- [x] 意图手册：`apply_bold` / `set_alignment` / `apply_italic` / `apply_list` / `grow_font`
+- [x] 意图手册：`apply_underline` / `shrink_font` / `apply_heading` / `set_indent`（2026-07-12）
 - [x] benchmark 编排在 `experiments/`，手册只留意图单元  
 - [x] stage-2 实验 e2e（docx + pdf，0 LLM，~76s，含格式化）  
 - [x] DesktopTool 通用化重构（WPS 知识剥离到 wps_app，0 WPS 引用）
@@ -274,8 +280,12 @@ Dry-run 验证通过：`python experiments/wps_stage2_run.py --dry-run` → PASS
 - [x] Ribbon 深走树 + ElementFromPoint + 悬停 Tooltip + 分组对话框（2026-07-11）
 - [x] **绝对字号 30**：Ctrl+D → Name=FontSize → 填值 → 确定；OOXML `w:sz=60`（2026-07-11）
 - [x] 产品化：`fill_control_text` + `set_wps_font_size` + `manuals/wps/set_font_size.yaml` + executor/manual_executor 接线
+- [x] **中文字体名 黑体**：Ctrl+D → Name=中文字体(T) → fill → 确定；OOXML `eastAsia=黑体`（2026-07-12）
+- [x] 产品化：`set_wps_font_name` + `manuals/wps/set_font_name.yaml` + executor/manual_executor 接线
 - [ ] 完整桌面 ReAct Planner 对照（二阶段后半 / 可选）
-- [ ] （可选）字体名 / 颜色同对话框手册
+- [ ] （可选）字体颜色同对话框手册
+- [ ] （可选）段落对话框：行距 / 首行缩进
+- [ ] （可选）查找/替换（Ctrl+F/H UIA 已可见）
 - [ ] （可选）`desktop_observe` 增强：附带顶层对话框摘要 / 或 `attach` 到 `KxWpsFontDlg`
 - [ ] （可选）Ribbon 悬停解析：`KTipWidget` 顶层窗读命令名 + 坐标点击（仅 L3 降级，不进 Planner）
 
@@ -485,3 +495,61 @@ OOXML：`w:sz` 为半磅 → 30pt → **`sz_half_points=[60]`**，`has_30pt=true
 
 相对增大仍用 `grow_font` / `desktop_apply_format(font_grow)`；**绝对磅值**用 `set_font_size`。
 
+---
+
+## 中文字体名=黑体 产品路径（2026-07-12）
+
+探针：`python experiments/wps_font_name_probe.py --font 黑体`  
+结果：`logs/wps_font_name_probe/summary.json` → **`success=true`**
+
+### 路径（已验证）
+
+```text
+选区
+  → Ctrl+D
+  → wait_for_name("字体")
+  → find Name=中文字体(T),ControlType=ComboBox
+  → fill_control_text(font)   # clipboard → current_value 匹配
+  → click 确定
+  → Esc 兜底
+```
+
+OOXML：`w:rFonts w:eastAsia="黑体"`。产物：`artifacts/wps/font_name_probe.docx`。
+
+### 产品接线
+
+| 层 | 内容 |
+|----|------|
+| `wps_app.set_wps_font_name` | Ctrl+D + 中文字体 selectors + OK（可选 ListItem 回退） |
+| tool | `desktop_set_font_name`（executor + manual_executor） |
+| 手册 | `manuals/wps/set_font_name.yaml`（args: font / line / paragraph / select） |
+| Planner | 仅列工具名；不写 ComboBox 细节 |
+
+### 热键意图补齐（同日）
+
+| 手册 | action / 键 |
+|------|-------------|
+| `apply_underline` | underline / Ctrl+U |
+| `shrink_font` | font_shrink / Ctrl+[ |
+| `apply_heading` | heading{level} / Ctrl+Alt+1..3 |
+| `set_indent` | indent_increase|decrease / Shift+Alt+.|, |
+
+`desktop_apply_format` 已登记 indent 键；`manual_executor` 补传 `paragraph` 参数。
+
+### 常用文档功能覆盖（现实对照）
+
+| 常见功能 | 状态 |
+|----------|------|
+| 打开/新建/写正文 | ✓ 手册 |
+| 保存 docx / 导出 PDF | ✓ |
+| 加粗/倾斜/下划线 | ✓ |
+| 对齐 | ✓ set_alignment |
+| 列表 | ✓ apply_list |
+| 相对字号 / 绝对字号 | ✓ grow/shrink + set_font_size |
+| 中文字体名 | ✓ set_font_name |
+| 标题样式 | ✓ apply_heading |
+| 缩进 | ✓ set_indent（热键） |
+| 字体颜色 | ✗ 待探（对话框/色板） |
+| 行距 / 首行缩进精确值 | 段落对话框 UIA 可见，未产品化 |
+| 查找/替换 | 对话框 UIA 可见，未产品化 |
+| 插入表格/图片/页眉 | 未探 |

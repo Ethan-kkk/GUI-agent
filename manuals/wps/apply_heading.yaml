@@ -1,0 +1,31 @@
+task_name: wps_apply_heading
+description: 将指定段落设为标题样式（Ctrl+Alt+1/2/3）。
+platform: desktop
+args_schema:
+  level:
+    type: integer
+    required: false
+    description: 标题级别 1|2|3
+  paragraph:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+defaults:
+  level: 1
+  paragraph: 1
+  select: paragraph
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: apply_heading
+    tool: desktop_apply_format
+    args:
+      action: "heading{level}"
+      paragraph: "{paragraph}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

@@ -506,3 +506,163 @@ def set_wps_font_size(
         "ok": ok_info,
         "method": "ctrl_d_font_dialog",
     }
+
+
+# Proven on WPS 12 CN (2026-07-12): Ctrl+D → Name=中文字体(T) ComboBox → 确定
+# OOXML: w:rFonts w:eastAsia="黑体"
+WPS_FONT_NAME_SELECTORS: tuple[str, ...] = (
+    "Name=中文字体(T),ControlType=ComboBox",
+    "Name=中文字体(T)",
+    "Name=西文字体(X),ControlType=ComboBox",
+    "Name=西文字体(X)",
+)
+
+
+def set_wps_font_name(
+    dt,
+    font: str,
+    *,
+    line: int | None = None,
+    paragraph: int | None = None,
+    select: str = "line",
+    focus_document_first: bool = True,
+    timeout_s: float = 5.0,
+    prefer_chinese: bool = True,
+) -> dict[str, Any]:
+    """Set font name via the WPS font dialog (Ctrl+D).
+
+    Default targets Chinese font ComboBox (中文字体). Set prefer_chinese=False
+    to try 西文字体 first. Verified: fill_control_text + 确定 → eastAsia in OOXML.
+    """
+    import time
+
+    font_str = str(font).strip()
+    if not font_str:
+        raise ValueError("set_wps_font_name requires a non-empty font name")
+
+    mode = (select or "line").strip().lower()
+    selection: dict[str, Any]
+    if mode == "all":
+        selection = dt.select_all(focus_document_first=focus_document_first)
+    elif mode == "paragraph":
+        selection = dt.select_paragraph(
+            1 if paragraph is None else int(paragraph),
+            focus_document_first=focus_document_first,
+        )
+    elif mode == "none":
+        if focus_document_first:
+            dt.focus_document()
+        selection = {"selected": "none"}
+    else:
+        selection = dt.select_line(
+            1 if line is None else int(line),
+            focus_document_first=focus_document_first,
+        )
+
+    dt.press("Ctrl+D")
+    time.sleep(0.7)
+    try:
+        dt.wait_for_name("字体", timeout_s=timeout_s)
+        dialog_open = True
+    except Exception as exc:
+        dialog_open = False
+        raise RuntimeError(f"WPS font dialog did not open after Ctrl+D: {exc}") from exc
+
+    selectors = WPS_FONT_NAME_SELECTORS
+    if not prefer_chinese:
+        selectors = tuple(reversed(WPS_FONT_NAME_SELECTORS))
+
+    font_ctrl = None
+    font_how = None
+    last_err: Exception | None = None
+    for sel in selectors:
+        try:
+            font_ctrl = dt.find_control(sel, timeout_s=min(1.5, timeout_s))
+            font_how = sel
+            break
+        except Exception as exc:
+            last_err = exc
+            continue
+    if font_ctrl is None:
+        try:
+            dt.press("Esc")
+        except Exception:
+            pass
+        raise RuntimeError(
+            f"Font name ComboBox not found in font dialog "
+            f"(tried {selectors}); last={last_err}"
+        )
+
+    fill = dt.fill_control_text(
+        font_str,
+        control=font_ctrl,
+        selector=font_how,
+        timeout_s=timeout_s,
+    )
+
+    # If ValuePattern readable and mismatched, try ListItem pick then re-fill
+    current = fill.get("current_value")
+    list_pick: dict[str, Any] | None = None
+    if current is not None and font_str not in str(current):
+        try:
+            font_ctrl.Click()
+            time.sleep(0.2)
+        except Exception:
+            pass
+        try:
+            item = dt.find_control(
+                f"Name={font_str},ControlType=ListItem",
+                timeout_s=1.2,
+            )
+            try:
+                item.GetSelectionItemPattern().Select()
+                list_pick = {"method": "SelectionItem", "name": font_str}
+            except Exception:
+                item.Click()
+                list_pick = {"method": "Click", "name": font_str}
+        except Exception as exc:
+            list_pick = {"method": None, "error": str(exc)}
+        if list_pick and list_pick.get("method"):
+            fill = dt.fill_control_text(
+                font_str,
+                control=font_ctrl,
+                selector=font_how,
+                timeout_s=timeout_s,
+            )
+
+    ok_info: dict[str, Any] | None = None
+    for name in WPS_FONT_DIALOG_OK_NAMES:
+        try:
+            ok_info = dt.click_name(name, control_type="Button", timeout_s=2.0)
+            ok_info = {"ok": True, "name": name, **ok_info}
+            break
+        except Exception:
+            continue
+    if ok_info is None:
+        try:
+            dt.press("Enter")
+            ok_info = {"ok": True, "name": None, "method": "Enter"}
+        except Exception as exc:
+            try:
+                dt.press("Esc")
+            except Exception:
+                pass
+            raise RuntimeError(f"Could not confirm font dialog: {exc}") from exc
+
+    time.sleep(0.35)
+    try:
+        dt.press("Esc")
+        time.sleep(0.1)
+    except Exception:
+        pass
+
+    return {
+        "font": font_str,
+        "selection": selection,
+        "dialog_open": dialog_open,
+        "font_control": font_how,
+        "fill": fill,
+        "list_pick": list_pick,
+        "ok": ok_info,
+        "method": "ctrl_d_font_dialog",
+    }

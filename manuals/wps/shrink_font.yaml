@@ -1,0 +1,30 @@
+task_name: wps_shrink_font
+description: 减小指定段落字号（Ctrl+[，相对缩小）。
+platform: desktop
+args_schema:
+  paragraph:
+    type: integer
+    required: false
+  line:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+defaults:
+  paragraph: 1
+  select: paragraph
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: shrink_font
+    tool: desktop_apply_format
+    args:
+      action: font_shrink
+      paragraph: "{paragraph}"
+      line: "{line}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

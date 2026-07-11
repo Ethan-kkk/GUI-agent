@@ -47,6 +47,7 @@ SUPPORTED_MANUAL_TOOLS = {
     "desktop_select_all",
     "desktop_apply_format",
     "desktop_set_font_size",
+    "desktop_set_font_name",
 }
 
 DESKTOP_MANUAL_TOOLS = {
@@ -66,6 +67,7 @@ DESKTOP_MANUAL_TOOLS = {
     "desktop_select_all",
     "desktop_apply_format",
     "desktop_set_font_size",
+    "desktop_set_font_name",
 }
 
 
@@ -792,7 +794,24 @@ class ManualRunner:
                 raise ValueError(f"desktop_apply_format missing action: {step.get('name')}")
             select_mode = self._step_arg(step, context, "select") or "line"
             line = self._step_arg(step, context, "line")
-            line_n = int(line) if line is not None else None
+            paragraph = self._step_arg(step, context, "paragraph")
+            line_n = (
+                int(line)
+                if line is not None and str(line).strip() not in ("", "{line}")
+                else None
+            )
+            para_n = (
+                int(paragraph)
+                if paragraph is not None and str(paragraph).strip() not in ("", "{paragraph}")
+                else None
+            )
+            # Infer select=paragraph when only paragraph is provided
+            if (
+                str(select_mode).strip().lower() == "line"
+                and para_n is not None
+                and line_n is None
+            ):
+                select_mode = "paragraph"
             focus_doc = bool(step.get("focus_document_first", True))
             if "focus_document_first" in (step.get("args") or {}):
                 focus_doc = bool(step["args"]["focus_document_first"])
@@ -801,6 +820,7 @@ class ManualRunner:
                 return desktop.apply_format(
                     str(action),
                     line=line_n,
+                    paragraph=para_n,
                     select=str(select_mode),
                     focus_document_first=focus_doc,
                 )
@@ -843,6 +863,48 @@ class ManualRunner:
 
             result = await asyncio.to_thread(_set_size)
             outputs[step.get("output_key") or "font_size"] = result
+            return result
+
+        if tool_name == "desktop_set_font_name":
+            font = self._step_arg(step, context, "font", "font_name", "name")
+            if font is None or str(font).strip() == "":
+                raise ValueError(f"desktop_set_font_name missing font: {step.get('name')}")
+            select_mode = self._step_arg(step, context, "select") or "line"
+            line = self._step_arg(step, context, "line")
+            paragraph = self._step_arg(step, context, "paragraph")
+            line_n = int(line) if line is not None and str(line).strip() not in ("", "{line}") else None
+            para_n = (
+                int(paragraph)
+                if paragraph is not None and str(paragraph).strip() not in ("", "{paragraph}")
+                else None
+            )
+            focus_doc = bool(step.get("focus_document_first", True))
+            if "focus_document_first" in (step.get("args") or {}):
+                focus_doc = bool(step["args"]["focus_document_first"])
+            timeout_override = self._step_arg(step, context, "timeout_s")
+            timeout_val = float(timeout_override) if timeout_override is not None else timeout_s
+            prefer_cn = True
+            if "prefer_chinese" in (step.get("args") or {}):
+                prefer_cn = bool(step["args"]["prefer_chinese"])
+            elif "prefer_chinese" in step:
+                prefer_cn = bool(step["prefer_chinese"])
+
+            from manual_agent.wps_app import set_wps_font_name
+
+            def _set_font() -> dict[str, Any]:
+                return set_wps_font_name(
+                    desktop,
+                    font,
+                    line=line_n,
+                    paragraph=para_n,
+                    select=str(select_mode),
+                    focus_document_first=focus_doc,
+                    timeout_s=timeout_val,
+                    prefer_chinese=prefer_cn,
+                )
+
+            result = await asyncio.to_thread(_set_font)
+            outputs[step.get("output_key") or "font_name"] = result
             return result
 
         raise ValueError(f"Unsupported desktop tool: {tool_name}")

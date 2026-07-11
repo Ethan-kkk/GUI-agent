@@ -1,0 +1,32 @@
+task_name: wps_apply_underline
+description: 对指定段落应用下划线（Ctrl+U）。
+platform: desktop
+args_schema:
+  paragraph:
+    type: integer
+    required: false
+    description: 1-based 段落号
+  line:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+    description: paragraph | line | all
+defaults:
+  paragraph: 1
+  select: paragraph
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: apply_underline
+    tool: desktop_apply_format
+    args:
+      action: underline
+      paragraph: "{paragraph}"
+      line: "{line}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

@@ -1,0 +1,31 @@
+task_name: wps_set_indent
+description: 增加或减少段落缩进（Shift+Alt+. / Shift+Alt+,，来自 Ribbon tooltip）。
+platform: desktop
+args_schema:
+  direction:
+    type: string
+    required: false
+    description: increase | decrease
+  paragraph:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+defaults:
+  direction: increase
+  paragraph: 1
+  select: paragraph
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: set_indent
+    tool: desktop_apply_format
+    args:
+      action: "indent_{direction}"
+      paragraph: "{paragraph}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

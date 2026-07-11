@@ -1,0 +1,70 @@
+{
+  "font": "黑体",
+  "line": 1,
+  "window": {
+    "attached": true,
+    "launched": false,
+    "path": "C:\\Program Files (x86)\\WPS Office\\12.1.0.26895\\office6\\wps.exe",
+    "window_name": "font_size_30.docx - WPS Office",
+    "class_name": "KPromeMainWindow",
+    "is_document": true,
+    "method": "attach_existing"
+  },
+  "selection": {
+    "line": 1,
+    "method": "ctrl_home_down_home",
+    "selected": "line",
+    "keys": "Shift+End"
+  },
+  "dialog_open": true,
+  "font_control_how": "Name=中文字体(T),ControlType=ComboBox",
+  "fill": {
+    "text": "黑体",
+    "selector": "Name=中文字体(T),ControlType=ComboBox",
+    "filled_via": "clipboard",
+    "current_value": "黑体",
+    "steps": [
+      "clipboard"
+    ]
+  },
+  "ok": {
+    "ok": true,
+    "name": "确定",
+    "selector_used": "Name=确定,ControlType=Button"
+  },
+  "save": {
+    "path": "D:\\programming\\fagougou\\GUI-agent\\artifacts\\wps\\font_name_probe.docx",
+    "file_type": "docx",
+    "exists": true,
+    "type_info": {
+      "file_type": "docx",
+      "list_item": "Microsoft Word 文件(*.docx)",
+      "method": "SelectionItem",
+      "name": "Microsoft Word 文件(*.docx)"
+    },
+    "path_info": {
+      "path": "D:\\programming\\fagougou\\GUI-agent\\artifacts\\wps\\font_name_probe.docx",
+      "filled_via": "clipboard",
+      "current_value": "D:\\programming\\fagougou\\GUI-agent\\artifacts\\wps\\font_name_probe.docx"
+    },
+    "click_info": {
+      "method": "Invoke",
+      "name": "保存(S)",
+      "selector": "Name=保存(S),ControlType=Button"
+    },
+    "open_info": {
+      "opened_with": "F12"
+    },
+    "confirmed_overwrite": null,
+    "size": 10246
+  },
+  "ooxml": {
+    "eastAsia": [
+      "黑体"
+    ],
+    "ascii": [],
+    "hAnsi": [],
+    "sample_text": "字体探针目标黑体第二行默认字体"
+  },
+  "success": true
+}

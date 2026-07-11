@@ -611,6 +611,23 @@ class Executor:
                     focus_document_first=bool(args.get("focus_document_first", True)),
                     timeout_s=timeout_s,
                 )
+            if tool_name == "desktop_set_font_name":
+                from manual_agent.wps_app import set_wps_font_name
+                font = args.get("font") or args.get("font_name") or args.get("name")
+                if font is None or str(font).strip() == "":
+                    raise ValueError("desktop_set_font_name requires font")
+                line = args.get("line")
+                paragraph = args.get("paragraph")
+                return set_wps_font_name(
+                    desktop,
+                    font,
+                    line=int(line) if line is not None else None,
+                    paragraph=int(paragraph) if paragraph is not None else None,
+                    select=str(args.get("select") or ("paragraph" if paragraph else "line")),
+                    focus_document_first=bool(args.get("focus_document_first", True)),
+                    timeout_s=timeout_s,
+                    prefer_chinese=bool(args.get("prefer_chinese", True)),
+                )
             raise ValueError(f"Unknown desktop tool: {tool_name}")
 
         try:
