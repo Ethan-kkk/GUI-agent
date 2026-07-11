@@ -1,0 +1,37 @@
+task_name: wps_set_font_size
+description: 将指定行/段设为绝对字号（磅）。经 Ctrl+D 字体对话框 UIA 填入 FontSize（非相对增大）。
+platform: desktop
+args_schema:
+  size:
+    type: string
+    required: true
+    description: 字号（磅），如 30 或 12
+  line:
+    type: integer
+    required: false
+    description: 1-based 视觉行号（select=line 时）
+  paragraph:
+    type: integer
+    required: false
+    description: 1-based 段落号（select=paragraph 时）
+  select:
+    type: string
+    required: false
+    description: line | paragraph | all | none
+defaults:
+  line: 1
+  select: line
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: set_font_size
+    tool: desktop_set_font_size
+    args:
+      size: "{size}"
+      line: "{line}"
+      paragraph: "{paragraph}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

@@ -878,6 +878,117 @@ class DesktopTool:
             "name": getattr(item, "Name", list_name),
         }
 
+    def fill_control_text(
+        self,
+        text: str,
+        *,
+        selector: str | None = None,
+        control: Any | None = None,
+        timeout_s: float = 5.0,
+        prefer_clipboard: bool = True,
+    ) -> dict[str, Any]:
+        """Fill a UIA Edit/ComboBox via clipboard paste, with SendKeys fallback.
+
+        Prefer this over ValuePattern.SetValue for Qt dialogs (often a no-op).
+        Either *selector* or *control* must be provided.
+        """
+        import uiautomation as auto
+
+        ctrl = control
+        if ctrl is None:
+            if not selector:
+                raise ValueError("fill_control_text requires selector or control")
+            ctrl = self.find_control(selector, timeout_s=timeout_s)
+
+        try:
+            ctrl.Click()
+        except Exception:
+            try:
+                ctrl.SetFocus()
+            except Exception:
+                pass
+        time.sleep(0.12)
+
+        edit = None
+        try:
+            edit = ctrl.EditControl(searchDepth=4)
+            if edit is None or not edit.Exists(0, 0):
+                edit = None
+        except Exception:
+            edit = None
+        if edit is not None:
+            try:
+                edit.Click()
+                time.sleep(0.08)
+            except Exception:
+                pass
+
+        target = edit or ctrl
+        filled_via: str | None = None
+        steps: list[str] = []
+
+        if prefer_clipboard:
+            try:
+                self._clipboard_set_text(str(text))
+                auto.SendKeys("{Ctrl}a")
+                time.sleep(0.05)
+                auto.SendKeys("{Ctrl}v")
+                time.sleep(0.15)
+                filled_via = "clipboard"
+                steps.append("clipboard")
+            except Exception as exc:
+                steps.append(f"clipboard_err:{exc}")
+                self.logger.debug("fill_control_text clipboard failed: %s", exc)
+
+        if not filled_via:
+            try:
+                auto.SendKeys("{Ctrl}a")
+                time.sleep(0.05)
+                auto.SendKeys("{Delete}")
+                time.sleep(0.05)
+                auto.SendKeys(self._escape_send_keys(str(text)), interval=0.02, waitTime=0.01)
+                time.sleep(0.15)
+                filled_via = "sendkeys"
+                steps.append("sendkeys")
+            except Exception as exc:
+                steps.append(f"sendkeys_err:{exc}")
+                raise RuntimeError(f"fill_control_text failed for {selector!r}: {exc}") from exc
+
+        current = None
+        for c in (edit, ctrl, target):
+            if c is None:
+                continue
+            try:
+                current = c.GetValuePattern().Value
+                break
+            except Exception:
+                continue
+
+        # Force retype if value readable and mismatched
+        if current is not None and str(text) not in str(current):
+            steps.append(f"value_mismatch:{current!r}")
+            try:
+                auto.SendKeys("{Ctrl}a")
+                time.sleep(0.04)
+                auto.SendKeys(self._escape_send_keys(str(text)), interval=0.03, waitTime=0.01)
+                time.sleep(0.12)
+                filled_via = f"{filled_via}+force"
+                steps.append("force_sendkeys")
+                try:
+                    current = (edit or ctrl).GetValuePattern().Value
+                except Exception:
+                    pass
+            except Exception as exc:
+                steps.append(f"force_err:{exc}")
+
+        return {
+            "text": str(text),
+            "selector": selector,
+            "filled_via": filled_via,
+            "current_value": current,
+            "steps": steps,
+        }
+
     def _clipboard_set_text(self, text: str) -> None:
         """Put unicode text on the Windows clipboard."""
         import win32clipboard

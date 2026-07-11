@@ -377,3 +377,132 @@ def new_wps_blank_document(
     opened["focus"] = focus
     opened["method"] = "open_blank_seed"
     return opened
+
+
+# ── Font dialog (absolute size) ──────────────────────────────────────────────
+
+# Proven on WPS 12 CN (2026-07-11): Ctrl+D → Name=FontSize Edit → 确定
+WPS_FONT_SIZE_SELECTORS: tuple[str, ...] = (
+    "Name=FontSize",
+    "AutomationId=FontSize",
+    "Name=字号(S),ControlType=ComboBox",
+    "Name=字号(Z),ControlType=ComboBox",
+    "Name=字号,ControlType=ComboBox",
+)
+
+WPS_FONT_DIALOG_OK_NAMES: tuple[str, ...] = ("确定", "OK", "Ok")
+
+
+def set_wps_font_size(
+    dt,
+    size: str | int | float,
+    *,
+    line: int | None = None,
+    paragraph: int | None = None,
+    select: str = "line",
+    focus_document_first: bool = True,
+    timeout_s: float = 5.0,
+) -> dict[str, Any]:
+    """Set absolute font size (points) via the WPS font dialog (Ctrl+D).
+
+    OOXML stores half-points (30pt → w:sz=60). Relative grow/shrink remains
+    on DesktopTool.apply_format; this path is WPS-specific dialog UIA.
+    """
+    import time
+
+    size_str = str(size).strip()
+    if not size_str:
+        raise ValueError("set_wps_font_size requires a non-empty size")
+
+    mode = (select or "line").strip().lower()
+    selection: dict[str, Any]
+    if mode == "all":
+        selection = dt.select_all(focus_document_first=focus_document_first)
+    elif mode == "paragraph":
+        selection = dt.select_paragraph(
+            1 if paragraph is None else int(paragraph),
+            focus_document_first=focus_document_first,
+        )
+    elif mode == "none":
+        if focus_document_first:
+            dt.focus_document()
+        selection = {"selected": "none"}
+    else:
+        selection = dt.select_line(
+            1 if line is None else int(line),
+            focus_document_first=focus_document_first,
+        )
+
+    dt.press("Ctrl+D")
+    time.sleep(0.7)
+    try:
+        dt.wait_for_name("字体", timeout_s=timeout_s)
+        dialog_open = True
+    except Exception as exc:
+        dialog_open = False
+        raise RuntimeError(f"WPS font dialog did not open after Ctrl+D: {exc}") from exc
+
+    size_ctrl = None
+    size_how = None
+    last_err: Exception | None = None
+    for sel in WPS_FONT_SIZE_SELECTORS:
+        try:
+            size_ctrl = dt.find_control(sel, timeout_s=min(1.5, timeout_s))
+            size_how = sel
+            break
+        except Exception as exc:
+            last_err = exc
+            continue
+    if size_ctrl is None:
+        try:
+            dt.press("Esc")
+        except Exception:
+            pass
+        raise RuntimeError(
+            f"FontSize control not found in font dialog "
+            f"(tried {WPS_FONT_SIZE_SELECTORS}); last={last_err}"
+        )
+
+    fill = dt.fill_control_text(
+        size_str,
+        control=size_ctrl,
+        selector=size_how,
+        timeout_s=timeout_s,
+    )
+
+    ok_info: dict[str, Any] | None = None
+    for name in WPS_FONT_DIALOG_OK_NAMES:
+        try:
+            ok_info = dt.click_name(name, control_type="Button", timeout_s=2.0)
+            ok_info = {"ok": True, "name": name, **ok_info}
+            break
+        except Exception:
+            continue
+    if ok_info is None:
+        try:
+            dt.press("Enter")
+            ok_info = {"ok": True, "name": None, "method": "Enter"}
+        except Exception as exc:
+            try:
+                dt.press("Esc")
+            except Exception:
+                pass
+            raise RuntimeError(f"Could not confirm font dialog: {exc}") from exc
+
+    time.sleep(0.35)
+    # Dismiss if dialog still open
+    try:
+        dt.press("Esc")
+        time.sleep(0.1)
+    except Exception:
+        pass
+
+    return {
+        "size": size_str,
+        "selection": selection,
+        "dialog_open": dialog_open,
+        "size_control": size_how,
+        "fill": fill,
+        "ok": ok_info,
+        "method": "ctrl_d_font_dialog",
+    }

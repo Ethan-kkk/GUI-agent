@@ -208,6 +208,7 @@ DESKTOP_TOOLS_SECTION = """
 - desktop_go_paragraph(paragraph=N) / desktop_select_paragraph(paragraph=N) — 按**段落**导航/选中（Ctrl+Down）
 - desktop_select_all() — 全选
 - desktop_apply_format(action=..., line=N|paragraph=N, select=line|paragraph|all) — 选区后施加命名格式热键（action 如 bold/italic/align_center/font_grow 等；是否对该应用有效取决于应用本身）
+- desktop_set_font_size(size=..., line=N|paragraph=N, select=line|paragraph|all) — 设绝对字号（磅）；需应用侧实现（WPS 走字体对话框）
 - desktop_save_as(path=..., file_type=...) — 另存为对话框流程（需应用侧 profile/手册配合）
 - desktop_new_blank_document() — 新建空白文档（由应用侧实现）
 - desktop_screenshot(path=...) — 截图

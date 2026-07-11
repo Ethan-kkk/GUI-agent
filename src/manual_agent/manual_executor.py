@@ -46,6 +46,7 @@ SUPPORTED_MANUAL_TOOLS = {
     "desktop_select_line",
     "desktop_select_all",
     "desktop_apply_format",
+    "desktop_set_font_size",
 }
 
 DESKTOP_MANUAL_TOOLS = {
@@ -64,6 +65,7 @@ DESKTOP_MANUAL_TOOLS = {
     "desktop_select_line",
     "desktop_select_all",
     "desktop_apply_format",
+    "desktop_set_font_size",
 }
 
 
@@ -805,6 +807,42 @@ class ManualRunner:
 
             result = await asyncio.to_thread(_fmt)
             outputs[step.get("output_key") or "format"] = result
+            return result
+
+        if tool_name == "desktop_set_font_size":
+            size = self._step_arg(step, context, "size")
+            if size is None or str(size).strip() == "":
+                raise ValueError(f"desktop_set_font_size missing size: {step.get('name')}")
+            select_mode = self._step_arg(step, context, "select") or "line"
+            line = self._step_arg(step, context, "line")
+            paragraph = self._step_arg(step, context, "paragraph")
+            line_n = int(line) if line is not None and str(line).strip() not in ("", "{line}") else None
+            para_n = (
+                int(paragraph)
+                if paragraph is not None and str(paragraph).strip() not in ("", "{paragraph}")
+                else None
+            )
+            focus_doc = bool(step.get("focus_document_first", True))
+            if "focus_document_first" in (step.get("args") or {}):
+                focus_doc = bool(step["args"]["focus_document_first"])
+            timeout_override = self._step_arg(step, context, "timeout_s")
+            timeout_val = float(timeout_override) if timeout_override is not None else timeout_s
+
+            from manual_agent.wps_app import set_wps_font_size
+
+            def _set_size() -> dict[str, Any]:
+                return set_wps_font_size(
+                    desktop,
+                    size,
+                    line=line_n,
+                    paragraph=para_n,
+                    select=str(select_mode),
+                    focus_document_first=focus_doc,
+                    timeout_s=timeout_val,
+                )
+
+            result = await asyncio.to_thread(_set_size)
+            outputs[step.get("output_key") or "font_size"] = result
             return result
 
         raise ValueError(f"Unsupported desktop tool: {tool_name}")

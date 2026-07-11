@@ -595,6 +595,22 @@ class Executor:
                     select=str(args.get("select") or ("paragraph" if paragraph else "line")),
                     focus_document_first=bool(args.get("focus_document_first", True)),
                 )
+            if tool_name == "desktop_set_font_size":
+                from manual_agent.wps_app import set_wps_font_size
+                size = args.get("size") or args.get("font_size") or args.get("value")
+                if size is None or str(size).strip() == "":
+                    raise ValueError("desktop_set_font_size requires size")
+                line = args.get("line")
+                paragraph = args.get("paragraph")
+                return set_wps_font_size(
+                    desktop,
+                    size,
+                    line=int(line) if line is not None else None,
+                    paragraph=int(paragraph) if paragraph is not None else None,
+                    select=str(args.get("select") or ("paragraph" if paragraph else "line")),
+                    focus_document_first=bool(args.get("focus_document_first", True)),
+                    timeout_s=timeout_s,
+                )
             raise ValueError(f"Unknown desktop tool: {tool_name}")
 
         try:
