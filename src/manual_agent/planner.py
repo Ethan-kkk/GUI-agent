@@ -98,7 +98,7 @@ SYSTEM_PROMPT = """你是一个浏览器自动化 Agent 的大脑，采用 ReAct
 - browser_wait_for_selector(selector) — 等待元素出现
 - browser_get_element_state(selector) — 读取单个元素详细状态
 - browser_detect_blockers() — 检测登录/验证码/反爬
-
+{desktop_tools}
 ## ReAct 工作方式（核心）
 
 每一轮你只输出**一个动作**，然后系统执行它、把结果反馈给你，你再决定下一个动作。
@@ -196,17 +196,38 @@ SYSTEM_PROMPT = """你是一个浏览器自动化 Agent 的大脑，采用 ReAct
 
 记住：每轮只输出一个动作。selector 必须来自观察结果。"""
 
+DESKTOP_TOOLS_SECTION = """
+### 3. 桌面应用工具（Windows 原生应用，UIA + 键鼠）
+- desktop_open_app(app=... | path=...) — 打开或附着桌面应用
+- desktop_observe(max_depth=8) — 观察当前已附着窗口的 UIA 控件树
+- desktop_click(name=... | selector=...) — 按 Name 或 UIA selector 点击
+- desktop_type_text(text=..., focus_document_first=true) — 输入文字（\\n 换行）
+- desktop_press(key=...) — 按键/组合键（如 Ctrl+B、Enter、Esc）
+- desktop_focus_document() — 尝试聚焦文档/编辑区
+- desktop_go_line(line=N) / desktop_select_line(line=N) — 按**视觉行**导航/选中
+- desktop_go_paragraph(paragraph=N) / desktop_select_paragraph(paragraph=N) — 按**段落**导航/选中（Ctrl+Down）
+- desktop_select_all() — 全选
+- desktop_apply_format(action=..., line=N|paragraph=N, select=line|paragraph|all) — 选区后施加命名格式热键（action 如 bold/italic/align_center/font_grow 等；是否对该应用有效取决于应用本身）
+- desktop_save_as(path=..., file_type=...) — 另存为对话框流程（需应用侧 profile/手册配合）
+- desktop_new_blank_document() — 新建空白文档（由应用侧实现）
+- desktop_screenshot(path=...) — 截图
+- desktop_wait_for_name(name=..., timeout_s=10) — 等待某 Name 控件出现
+
+原则：优先匹配操作手册；无手册时用 observe + 通用原语组合。应用特有键位、对话框字段、段落布局等以手册/catalog 描述为准，不要臆造。若出现意外弹窗，可尝试 Esc 关闭后重新 observe。
+"""
+
 
 # ── Planner ──────────────────────────────────────────────────────────────────
 
 class Planner:
     """ReAct planner. One call = one action."""
 
-    def __init__(self, model: str | None = None) -> None:
+    def __init__(self, model: str | None = None, *, desktop_enabled: bool = False) -> None:
         self.model = model or os.environ.get("MANUAL_AGENT_MODEL", "gpt-4o")
         self.api_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("ANTHROPIC_API_KEY") or ""
         self.base_url = os.environ.get("MANUAL_AGENT_BASE_URL") or os.environ.get("OPENAI_BASE_URL", "")
         self.logger = setup_logger(__name__)
+        self.desktop_enabled = desktop_enabled
         # Track token usage across all calls in a run
         self.token_usage: dict[str, int] = {"prompt": 0, "completion": 0, "total": 0}
 
@@ -235,6 +256,7 @@ class Planner:
             task=task,
             page_state=page_text,
             trace=trace_text,
+            desktop_tools=DESKTOP_TOOLS_SECTION if self.desktop_enabled else "",
         )
         user_message = f"用户任务: {task}\n\n请输出下一步动作。"
 

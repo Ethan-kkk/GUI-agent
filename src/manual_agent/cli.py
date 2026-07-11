@@ -50,6 +50,8 @@ def _add_task_args(parser: argparse.ArgumentParser) -> None:
                         help="任务成功后自动沉淀手册（仅新手册，不覆盖已有手册）")
     parser.add_argument("--non-interactive", action="store_true",
                         help="无人值守：验证码/暂停时不等待 stdin（自动化跑批用）")
+    parser.add_argument("--desktop", action="store_true",
+                        help="启用桌面应用自动化（Windows UIA，如 WPS Office）")
 
 
 async def _run_task(args: argparse.Namespace) -> None:
@@ -77,6 +79,7 @@ async def _run_task(args: argparse.Namespace) -> None:
         interaction=interaction,
         no_manual=args.no_manual,
         auto_apply_manuals=args.auto_apply_manuals,
+        enable_desktop=args.desktop,
     )
 
     agent = Agent(options)

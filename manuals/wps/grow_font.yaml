@@ -1,0 +1,22 @@
+task_name: wps_grow_font
+description: 增大指定段落字号（Ctrl+]）。
+platform: desktop
+args_schema:
+  paragraph:
+    type: integer
+    required: false
+defaults:
+  paragraph: 1
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: grow_font
+    tool: desktop_apply_format
+    args:
+      action: font_grow
+      paragraph: "{paragraph}"
+      select: paragraph
+fallback:
+  planner: true
+  windows: true

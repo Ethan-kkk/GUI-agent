@@ -162,6 +162,7 @@ class AgentOptions:
     planner_model: str | None = None  # None → use env default or "gpt-4o"
     no_manual: bool = False  # if True, ignore all manuals (pure ReAct, for ablation)
     auto_apply_manuals: bool = False  # if True, auto-apply distilled manuals
+    enable_desktop: bool = False  # if True, create DesktopTool for native Windows apps
 
 
 # ── Agent ────────────────────────────────────────────────────────────────────
@@ -187,6 +188,12 @@ class Agent:
             )
         )
 
+        # Desktop (optional)
+        self.desktop: DesktopTool | None = None
+        if self.options.enable_desktop:
+            from manual_agent.desktop_tool import DesktopTool
+            self.desktop = DesktopTool()
+
         # Manuals
         self.manual_manager = ManualManager(self.options.manual_dir)
         self.candidate_manager = ManualCandidateManager(
@@ -196,11 +203,15 @@ class Agent:
         )
 
         # Planner
-        self.planner = Planner(model=self.options.planner_model)
+        self.planner = Planner(
+            model=self.options.planner_model,
+            desktop_enabled=self.options.enable_desktop,
+        )
 
         # Executor
         self.executor = Executor(
-            browser=self.browser,
+            browser=self.browser if not self.options.enable_desktop else None,
+            desktop=self.desktop,
             manual_manager=self.manual_manager,
             candidate_manager=self.candidate_manager,
             step_log_path=self.options.logs_dir / "agent_steps.jsonl",
@@ -217,6 +228,11 @@ class Agent:
 
     async def close(self) -> None:
         await self.browser.close()
+        if self.desktop is not None:
+            try:
+                self.desktop.close()
+            except Exception:
+                pass
 
     async def run(self, task: str) -> AgentResult:
         """ReAct main loop: plan one action → execute → feed result back → repeat."""

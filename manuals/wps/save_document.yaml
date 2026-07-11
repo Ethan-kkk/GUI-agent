@@ -1,0 +1,39 @@
+task_name: wps_save_document
+description: 通过另存为对话框保存为 docx。dry_run 时跳过真正保存。
+platform: desktop
+args_schema:
+  save_path:
+    type: string
+    required: true
+    description: 目标 docx 绝对或相对路径
+  file_type:
+    type: string
+    required: false
+defaults:
+  file_type: docx
+selectors:
+  save_as_filename:
+    primary: "Name=文件名称(N),ControlType=ComboBox"
+  save_as_filetype:
+    primary: "Name=文件类型(T),ControlType=ComboBox"
+  save_as_confirm:
+    primary: "Name=保存(S),ControlType=Button"
+  filetype_docx:
+    primary: "Name=Microsoft Word 文件(*.docx),ControlType=ListItem"
+human_checkpoints:
+  enabled: false
+steps:
+  - name: save_as_docx
+    tool: desktop_save_as
+    args:
+      path: "{save_path}"
+      file_type: "{file_type}"
+    safety:
+      skip_when_dry_run: true
+    success_conditions:
+      - file_exists: "{save_path}"
+    failure_handlers:
+      - screenshot
+fallback:
+  planner: true
+  windows: true

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from manual_agent.browser_tool import BrowserTool
+from manual_agent.desktop_tool import DesktopTool
 from manual_agent.evaluator import StepLogger
 from manual_agent.logger import setup_logger
 from manual_agent.manual_executor import ManualRunConfig, ManualRunner
@@ -59,21 +60,28 @@ class Executor:
 
     def __init__(
         self,
-        browser: BrowserTool,
-        manual_manager: ManualManager,
+        browser: BrowserTool | None = None,
+        manual_manager: ManualManager | None = None,
         candidate_manager: Any = None,
         step_log_path: Path | None = None,
         screenshot_dir: Path | None = None,
         timeout_ms: int = 60000,
+        desktop: DesktopTool | None = None,
     ) -> None:
         self.browser = browser
-        self.manual_manager = manual_manager
+        self.desktop = desktop
+        self.manual_manager = manual_manager or ManualManager()
         self.candidate_manager = candidate_manager
         self.step_logger = StepLogger(step_log_path or Path("logs/agent_steps.jsonl"))
         self.screenshot_dir = screenshot_dir or Path("logs/screenshots")
         self.timeout_ms = timeout_ms
         self.logger = setup_logger(__name__)
         self._last_page_url: str | None = None
+
+    def _ensure_desktop(self) -> DesktopTool:
+        if self.desktop is None:
+            self.desktop = DesktopTool()
+        return self.desktop
 
     async def execute(
         self,
@@ -122,6 +130,8 @@ class Executor:
         atype = action.action_type
         try:
             if atype == "observe":
+                if self.browser is None:
+                    return {"status": "ok", "snapshot": None, "message": "No browser available (desktop-only mode)"}
                 await self.browser.start()
                 snap = await self.browser.observe(
                     max_text_chars=OBSERVE_MAX_TEXT_CHARS,
@@ -181,14 +191,15 @@ class Executor:
                 # Auto-observe after manual so planner can verify result
                 import asyncio
                 await asyncio.sleep(0.3)
-                try:
-                    snap = await self.browser.observe(
-                    max_text_chars=OBSERVE_MAX_TEXT_CHARS,
-                    max_elements=OBSERVE_MAX_ELEMENTS,
-                )
-                    trace["snapshot"] = snap
-                except Exception:
-                    pass
+                if self.browser is not None:
+                    try:
+                        snap = await self.browser.observe(
+                        max_text_chars=OBSERVE_MAX_TEXT_CHARS,
+                        max_elements=OBSERVE_MAX_ELEMENTS,
+                    )
+                        trace["snapshot"] = snap
+                    except Exception:
+                        pass
                 return trace
 
             if atype == "done":
@@ -280,12 +291,13 @@ class Executor:
         # Build ManualRunConfig
         config = ManualRunConfig(
             timeout_ms=self.timeout_ms,
-            screenshot_dir=str(self.screenshot_dir),
-            step_log_path=str(self.step_logger.log_path) if self.step_logger.log_path else None,
+            screenshot_dir=Path(self.screenshot_dir),
+            step_log_path=Path(self.step_logger.log_path) if getattr(self.step_logger, "log_path", None) else Path("logs/agent_steps.jsonl"),
         )
 
         runner = ManualRunner(
             browser=self.browser,
+            desktop=self.desktop,
             manual_manager=self.manual_manager,
             step_logger=self.step_logger,
             candidate_manager=self.candidate_manager,
@@ -335,6 +347,15 @@ class Executor:
             return ExecutionResult(status=StepStatus.FAILED, message="Tool step missing tool name")
 
         args = step.get("args", {})
+
+        if str(tool_name).startswith("desktop_"):
+            return await self._execute_desktop_tool(tool_name, args)
+
+        if self.browser is None:
+            return ExecutionResult(
+                status=StepStatus.FAILED,
+                message=f"BrowserTool required for {tool_name}",
+            )
 
         await self.browser.start()
 
@@ -461,6 +482,127 @@ class Executor:
                 message=f"Unknown browser tool: {tool_name}",
             )
 
+    async def _execute_desktop_tool(self, tool_name: str, args: dict[str, Any]) -> ExecutionResult:
+        import asyncio
+
+        desktop = self._ensure_desktop()
+        timeout_s = float(args.get("timeout_s") or max(self.timeout_ms / 1000.0, 1.0))
+
+        def _call() -> dict[str, Any]:
+            if tool_name == "desktop_open_app":
+                app = args.get("app") or "wps_writer"
+                if app in ("wps_writer", "wps", "wps_office"):
+                    from manual_agent.wps_app import open_wps_writer
+                    return open_wps_writer(
+                        desktop,
+                        path=args.get("exe") or args.get("path"),
+                        attach_existing=bool(args.get("attach_existing", True)),
+                        ensure_document=bool(args.get("ensure_document", True)),
+                    )
+                path = args.get("exe") or args.get("path")
+                if not path:
+                    raise ValueError("desktop_open_app requires path/exe")
+                return desktop.open_app(path, attach_existing=bool(args.get("attach_existing", True)))
+            if tool_name == "desktop_attach_window":
+                from manual_agent.wps_app import wps_window_score
+                return desktop.attach_window(
+                    name_re=args.get("name_re") or args.get("window_name_re") or r"WPS Office|WPS文字|WPS 文字",
+                    timeout_s=timeout_s,
+                    _score_fn=wps_window_score,
+                )
+            if tool_name == "desktop_observe":
+                return desktop.observe(
+                    max_depth=args.get("max_depth"),
+                    max_controls=args.get("max_controls"),
+                )
+            if tool_name == "desktop_click":
+                if args.get("selector"):
+                    return desktop.click(str(args["selector"]), timeout_s=timeout_s)
+                return desktop.click_name(
+                    str(args.get("name") or args.get("text") or ""),
+                    control_type=args.get("control_type"),
+                    timeout_s=timeout_s,
+                )
+            if tool_name == "desktop_type_text":
+                return desktop.type_text(
+                    str(args.get("text") or args.get("value") or ""),
+                    selector=args.get("selector"),
+                    clear=bool(args.get("clear", False)),
+                    focus_document_first=bool(args.get("focus_document_first", False)),
+                )
+            if tool_name == "desktop_press":
+                return desktop.press(str(args.get("key") or args.get("keys") or ""))
+            if tool_name == "desktop_wait_for_name":
+                return desktop.wait_for_name(
+                    str(args.get("name") or args.get("text") or ""),
+                    control_type=args.get("control_type"),
+                    timeout_s=timeout_s,
+                )
+            if tool_name == "desktop_save_as":
+                from manual_agent.wps_app import WPS_SAVE_AS_PROFILE
+                return desktop.save_as(
+                    args.get("path") or args.get("path_template"),
+                    file_type=str(args.get("file_type") or "docx"),
+                    profile=WPS_SAVE_AS_PROFILE,
+                    timeout_s=timeout_s,
+                    open_dialog=bool(args.get("open_dialog", True)),
+                )
+            if tool_name == "desktop_screenshot":
+                path = desktop.screenshot(args.get("path"))
+                return {"path": str(path)}
+            if tool_name == "desktop_focus_document":
+                return desktop.focus_document()
+            if tool_name == "desktop_new_blank_document":
+                from manual_agent.wps_app import new_wps_blank_document
+                return new_wps_blank_document(
+                    desktop,
+                    wait_s=args.get("wait_s"),
+                )
+            if tool_name == "desktop_go_line":
+                return desktop.go_line(
+                    int(args.get("line") or 1),
+                    focus_document_first=bool(args.get("focus_document_first", True)),
+                )
+            if tool_name == "desktop_go_paragraph":
+                return desktop.go_paragraph(
+                    int(args.get("paragraph") or 1),
+                    focus_document_first=bool(args.get("focus_document_first", True)),
+                )
+            if tool_name == "desktop_select_line":
+                return desktop.select_line(
+                    int(args.get("line") or 1),
+                    focus_document_first=bool(args.get("focus_document_first", True)),
+                )
+            if tool_name == "desktop_select_paragraph":
+                return desktop.select_paragraph(
+                    int(args.get("paragraph") or 1),
+                    focus_document_first=bool(args.get("focus_document_first", True)),
+                )
+            if tool_name == "desktop_select_all":
+                return desktop.select_all(
+                    focus_document_first=bool(args.get("focus_document_first", True)),
+                )
+            if tool_name == "desktop_apply_format":
+                action = args.get("action") or args.get("format")
+                if not action:
+                    raise ValueError("desktop_apply_format requires action")
+                line = args.get("line")
+                paragraph = args.get("paragraph")
+                return desktop.apply_format(
+                    str(action),
+                    line=int(line) if line is not None else None,
+                    paragraph=int(paragraph) if paragraph is not None else None,
+                    select=str(args.get("select") or ("paragraph" if paragraph else "line")),
+                    focus_document_first=bool(args.get("focus_document_first", True)),
+                )
+            raise ValueError(f"Unknown desktop tool: {tool_name}")
+
+        try:
+            meta = await asyncio.to_thread(_call)
+            return ExecutionResult(status=StepStatus.OK, metadata=meta if isinstance(meta, dict) else {"result": meta})
+        except Exception as exc:
+            return ExecutionResult(status=StepStatus.FAILED, message=str(exc))
+
     # ── helpers ──────────────────────────────────────────────────────────
 
     async def _take_failure_screenshot(self, step_name: str) -> Path | None:
@@ -469,6 +611,11 @@ class Executor:
             import time
             name = f"failure_{step_name}_{int(time.time())}.png"
             path = self.screenshot_dir / name
+            if self.desktop is not None and getattr(self.desktop, "_window", None) is not None:
+                import asyncio
+                return await asyncio.to_thread(self.desktop.screenshot, path)
+            if self.browser is None:
+                return None
             return await self.browser.screenshot(str(path))
         except Exception:
             return None

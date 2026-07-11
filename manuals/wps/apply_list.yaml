@@ -1,0 +1,22 @@
+task_name: wps_apply_list
+description: 对指定段落尝试项目符号（Ctrl+Shift+L）。
+platform: desktop
+args_schema:
+  paragraph:
+    type: integer
+    required: false
+defaults:
+  paragraph: 1
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: apply_bullet
+    tool: desktop_apply_format
+    args:
+      action: bullet
+      paragraph: "{paragraph}"
+      select: paragraph
+fallback:
+  planner: true
+  windows: true

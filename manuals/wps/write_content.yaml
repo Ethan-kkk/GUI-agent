@@ -1,0 +1,43 @@
+task_name: wps_write_content
+description: 聚焦文档区并写入标题与正文（键盘输入）。
+platform: desktop
+args_schema:
+  title:
+    type: string
+    required: true
+  body:
+    type: string
+    required: true
+defaults:
+  title: AI Agent 如何改变桌面自动化
+  body: |-2
+    这是一篇由操作手册增强型 GUI Agent 自动填写的测试文章。
+    它用于验证桌面自动化、操作手册执行、日志记录和安全 dry-run 机制。
+    主要内容包括：手册优先执行路径、键盘与 UIA 组合策略、保存与导出 PDF。
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: focus_document
+    tool: desktop_focus_document
+  - name: type_title
+    tool: desktop_type_text
+    args:
+      text: "{title}"
+      focus_document_first: true
+    failure_handlers:
+      - screenshot
+  - name: newline_after_title
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: type_body
+    tool: desktop_type_text
+    args:
+      text: "{body}"
+      focus_document_first: false
+    failure_handlers:
+      - screenshot
+fallback:
+  planner: true
+  windows: true

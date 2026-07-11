@@ -1,0 +1,38 @@
+task_name: wps_export_pdf
+description: 通过另存为对话框导出 PDF。dry_run 时跳过真正导出。
+platform: desktop
+args_schema:
+  pdf_path:
+    type: string
+    required: true
+  file_type:
+    type: string
+    required: false
+defaults:
+  file_type: pdf
+selectors:
+  save_as_filename:
+    primary: "Name=文件名称(N),ControlType=ComboBox"
+  save_as_filetype:
+    primary: "Name=文件类型(T),ControlType=ComboBox"
+  save_as_confirm:
+    primary: "Name=保存(S),ControlType=Button"
+  filetype_pdf:
+    primary: "Name=PDF 文件格式(*.pdf),ControlType=ListItem"
+human_checkpoints:
+  enabled: false
+steps:
+  - name: export_pdf
+    tool: desktop_save_as
+    args:
+      path: "{pdf_path}"
+      file_type: "{file_type}"
+    safety:
+      skip_when_dry_run: true
+    success_conditions:
+      - file_exists: "{pdf_path}"
+    failure_handlers:
+      - screenshot
+fallback:
+  planner: true
+  windows: true

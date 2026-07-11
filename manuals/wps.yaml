@@ -1,8 +1,13 @@
-task_name: wps_write_document_placeholder
-description: WPS 客户端任务占位 manual。第一阶段不写死客户端流程，后续接入 Windows-MCP/UIA 后补全。
+task_name: wps_index
+description: WPS 客户端手册索引。具体可执行流程见 manuals/wps/*.yaml（桌面 UIA 接入中）。
+platform: desktop
+app: wps_writer
+notes:
+  - 底层使用 DesktopTool (Windows UIA)，不是 Playwright。
+  - 先用 experiments/wps_uia_probe.py dump 控件树再写 selector。
+  - 默认 wps.exe 自动发现；也可在 args 里传 exe 路径。
 steps: []
 fallback:
   planner: true
   vision: true
   windows: true
-

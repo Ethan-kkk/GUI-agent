@@ -1,0 +1,24 @@
+task_name: wps_format_styles
+description: 组合意图——标题加粗 + 第2段尝试列表。细粒度意图见 apply_bold/set_alignment/apply_list 等。
+platform: desktop
+args_schema: {}
+defaults: {}
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: bold_title
+    tool: manual_run
+    args:
+      manual: wps/apply_bold
+      args:
+        paragraph: 1
+  - name: bullet_body_line
+    tool: manual_run
+    args:
+      manual: wps/apply_list
+      args:
+        paragraph: 2
+fallback:
+  planner: true
+  windows: true

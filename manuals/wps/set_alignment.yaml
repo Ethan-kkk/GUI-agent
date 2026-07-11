@@ -1,0 +1,27 @@
+task_name: wps_set_alignment
+description: 对指定段落设置对齐（center/left/right/justify）。
+platform: desktop
+args_schema:
+  paragraph:
+    type: integer
+    required: false
+  alignment:
+    type: string
+    required: false
+    description: center | left | right | justify
+defaults:
+  paragraph: 1
+  alignment: center
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: apply_alignment
+    tool: desktop_apply_format
+    args:
+      action: "align_{alignment}"
+      paragraph: "{paragraph}"
+      select: paragraph
+fallback:
+  planner: true
+  windows: true

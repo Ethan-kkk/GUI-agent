@@ -1,0 +1,39 @@
+task_name: wps_open_writer
+description: 启动 WPS 并进入文字编辑态（冷启动用空白 seed docx，不依赖首页「新建」UIA）。
+platform: desktop
+app: wps_writer
+args_schema:
+  exe:
+    type: string
+    required: false
+    description: wps.exe 绝对路径；省略则自动发现
+  attach_existing:
+    type: boolean
+    required: false
+  ensure_document:
+    type: boolean
+    required: false
+    description: true 时若停在首页则自动打开空白 seed 进入编辑态
+defaults:
+  attach_existing: true
+  ensure_document: true
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: open_wps_writer
+    tool: desktop_open_app
+    args:
+      app: wps_writer
+      exe: "{exe}"
+      attach_existing: true
+      prefer_writer: true
+      exclude_pdf: true
+      ensure_document: true
+    success_conditions:
+      - window_name_matches: "WPS|文字|docx|文稿|文档"
+    failure_handlers:
+      - screenshot
+fallback:
+  planner: true
+  windows: true

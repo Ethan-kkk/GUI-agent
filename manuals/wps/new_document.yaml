@@ -1,0 +1,23 @@
+task_name: wps_new_document
+description: 确保处于空白文字文档编辑态。已在文档窗口则 Ctrl+N；首页/冷启动则用 seed docx 打开。
+platform: desktop
+args_schema: {}
+defaults: {}
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: new_blank_document
+    tool: desktop_new_blank_document
+    args:
+      prefer_writer: true
+      exclude_pdf: true
+    success_conditions:
+      - window_name_matches: "WPS|文字|docx|文稿|文档|无标题"
+    failure_handlers:
+      - screenshot
+  - name: focus_document
+    tool: desktop_focus_document
+fallback:
+  planner: true
+  windows: true

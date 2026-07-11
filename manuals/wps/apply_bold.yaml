@@ -1,0 +1,23 @@
+task_name: wps_apply_bold
+description: 对指定段落（默认第1段/标题）应用加粗。通用 desktop_apply_format 原语。
+platform: desktop
+args_schema:
+  paragraph:
+    type: integer
+    required: false
+    description: 1-based 段落号
+defaults:
+  paragraph: 1
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: apply_bold
+    tool: desktop_apply_format
+    args:
+      action: bold
+      paragraph: "{paragraph}"
+      select: paragraph
+fallback:
+  planner: true
+  windows: true

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import re
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -8,6 +10,7 @@ from typing import Any
 from urllib.parse import quote
 
 from manual_agent.browser_tool import BrowserTool
+from manual_agent.desktop_tool import DesktopTool
 from manual_agent.evaluator import StepLogger
 from manual_agent.logger import setup_logger
 from manual_agent.manual_candidate import ManualCandidateManager
@@ -28,6 +31,39 @@ SUPPORTED_MANUAL_TOOLS = {
     "browser_screenshot",
     "browser_upload_file",
     "manual_run",
+    "desktop_open_app",
+    "desktop_attach_window",
+    "desktop_observe",
+    "desktop_click",
+    "desktop_type_text",
+    "desktop_press",
+    "desktop_wait_for_name",
+    "desktop_save_as",
+    "desktop_screenshot",
+    "desktop_focus_document",
+    "desktop_new_blank_document",
+    "desktop_go_line",
+    "desktop_select_line",
+    "desktop_select_all",
+    "desktop_apply_format",
+}
+
+DESKTOP_MANUAL_TOOLS = {
+    "desktop_open_app",
+    "desktop_attach_window",
+    "desktop_observe",
+    "desktop_click",
+    "desktop_type_text",
+    "desktop_press",
+    "desktop_wait_for_name",
+    "desktop_save_as",
+    "desktop_screenshot",
+    "desktop_focus_document",
+    "desktop_new_blank_document",
+    "desktop_go_line",
+    "desktop_select_line",
+    "desktop_select_all",
+    "desktop_apply_format",
 }
 
 
@@ -75,22 +111,53 @@ class _SafeFormatDict(dict[str, Any]):
 
 
 class ManualRunner:
-    """Run executable YAML/JSON manuals with generic browser/manual primitives."""
+    """Run executable YAML/JSON manuals with browser and/or desktop primitives."""
 
     def __init__(
         self,
-        browser: BrowserTool,
+        browser: BrowserTool | None = None,
         manual_manager: ManualManager | None = None,
         step_logger: StepLogger | None = None,
         candidate_manager: ManualCandidateManager | None = None,
         config: ManualRunConfig | None = None,
+        desktop: DesktopTool | None = None,
     ) -> None:
         self.browser = browser
+        self.desktop = desktop
         self.manual_manager = manual_manager or ManualManager()
         self.config = config or ManualRunConfig()
         self.step_logger = step_logger or StepLogger(self.config.step_log_path)
         self.candidate_manager = candidate_manager
         self.logger = setup_logger(__name__)
+
+    def _ensure_desktop(self) -> DesktopTool:
+        if self.desktop is None:
+            self.desktop = DesktopTool()
+        return self.desktop
+
+    @staticmethod
+    def _manual_uses_desktop(manual: dict[str, Any]) -> bool:
+        if str(manual.get("platform") or "").lower() == "desktop":
+            return True
+        for step in manual.get("steps") or []:
+            tool = str((step or {}).get("tool") or "")
+            if tool in DESKTOP_MANUAL_TOOLS or tool.startswith("desktop_"):
+                return True
+        return False
+
+    @staticmethod
+    def _manual_uses_browser(manual: dict[str, Any]) -> bool:
+        if str(manual.get("platform") or "").lower() == "desktop":
+            for step in manual.get("steps") or []:
+                tool = str((step or {}).get("tool") or "")
+                if tool.startswith("browser_"):
+                    return True
+            return False
+        for step in manual.get("steps") or []:
+            tool = str((step or {}).get("tool") or "")
+            if tool.startswith("browser_"):
+                return True
+        return not ManualRunner._manual_uses_desktop(manual)
 
     async def run(
         self,
@@ -105,7 +172,17 @@ class ManualRunner:
                 f"Manual validation failed for {manual_name}: {validation['errors']}"
             )
 
-        await self.browser.start()
+        uses_browser = self._manual_uses_browser(manual)
+        uses_desktop = self._manual_uses_desktop(manual)
+        if uses_desktop:
+            self._ensure_desktop()
+        if uses_browser:
+            if self.browser is None:
+                raise RuntimeError(
+                    f"Manual '{manual_name}' requires BrowserTool but none was provided"
+                )
+            await self.browser.start()
+
         context = self._build_context(manual, args or {}, dry_run)
         outputs: dict[str, Any] = {}
         steps: list[dict[str, Any]] = []
@@ -299,6 +376,47 @@ class ManualRunner:
             if safety_skip is not None:
                 return safety_skip
 
+        if str(tool_name).startswith("desktop_"):
+            return await self._dispatch_desktop_step(manual, step, context, outputs, selectors_used)
+
+        if tool_name == "manual_run":
+            nested_name = self._step_arg(step, context, "manual", "manual_name", "name")
+            if not nested_name:
+                raise ValueError(f"manual_run step missing manual name: {step.get('name')}")
+            nested_args = self._render_value(step.get("args") or {}, context)
+            if not isinstance(nested_args, dict):
+                nested_args = {}
+            clean_args = {
+                key: value
+                for key, value in nested_args.items()
+                if key not in {"manual", "manual_name", "name"}
+            }
+            if isinstance(clean_args.get("args"), dict):
+                inner_args = clean_args.pop("args")
+                clean_args = {**clean_args, **inner_args}
+            nested_result = await self.run(
+                str(nested_name),
+                args={**context, **clean_args},
+                dry_run=bool(context.get("dry_run", True)),
+            )
+            output_key = step.get("output_key") or str(nested_name).replace("/", "_")
+            nested_result_dict = nested_result.to_dict()
+            outputs[output_key] = nested_result_dict
+            for key, value in nested_result.outputs.items():
+                context.setdefault(key, value)
+            if not nested_result.success:
+                return {
+                    "success": False,
+                    "manual": nested_name,
+                    "result": nested_result_dict,
+                    "error_message": nested_result.error_message,
+                    "failed_condition": nested_result.failed_step,
+                }
+            return {"manual": nested_name, "result": nested_result_dict}
+
+        if self.browser is None:
+            raise RuntimeError(f"Browser tool required for {tool_name}")
+
         if tool_name == "browser_open_url":
             url = self._step_arg(step, context, "url", "url_template")
             if not url:
@@ -407,24 +525,289 @@ class ManualRunner:
         if tool_name == "browser_upload_file":
             return await self._upload_file(manual, step, context, outputs, selectors_used)
 
-        if tool_name == "manual_run":
-            nested_name = self._step_arg(step, context, "manual", "manual_name", "name")
-            if not nested_name:
-                raise ValueError(f"manual_run step missing manual name: {step.get('name')}")
-            nested_args = self._render_value(step.get("args") or {}, context)
-            nested_result = await self.run(
-                str(nested_name),
-                args={**context, **nested_args},
-                dry_run=bool(context.get("dry_run", True)),
-            )
-            output_key = step.get("output_key") or str(nested_name).replace("/", "_")
-            nested_result_dict = nested_result.to_dict()
-            outputs[output_key] = nested_result_dict
-            for key, value in nested_result.outputs.items():
-                context.setdefault(key, value)
-            return {"manual": nested_name, "result": nested_result_dict}
-
         raise ValueError(f"Unsupported manual tool: {tool_name}")
+
+    async def _dispatch_desktop_step(
+        self,
+        manual: dict[str, Any],
+        step: dict[str, Any],
+        context: dict[str, Any],
+        outputs: dict[str, Any],
+        selectors_used: dict[str, str],
+    ) -> dict[str, Any]:
+        desktop = self._ensure_desktop()
+        tool_name = step["tool"]
+        timeout_s = float(step.get("timeout_s") or max(self.config.timeout_ms / 1000.0, 1.0))
+
+        if tool_name == "desktop_open_app":
+            app = str(self._step_arg(step, context, "app") or "wps_writer")
+            exe = self._step_arg(step, context, "exe", "path")
+            if isinstance(exe, str) and (not exe.strip() or exe.strip() in ("{exe}", "{path}")):
+                exe = None
+            attach_existing = bool(step.get("attach_existing", True))
+            if "attach_existing" in (step.get("args") or {}):
+                attach_existing = bool(step["args"]["attach_existing"])
+            wait_s = self._step_arg(step, context, "wait_s")
+            wait_val = float(wait_s) if wait_s is not None else None
+
+            def _open() -> dict[str, Any]:
+                ensure_document = True
+                if "ensure_document" in (step.get("args") or {}):
+                    ensure_document = bool(step["args"]["ensure_document"])
+                elif "ensure_document" in step:
+                    ensure_document = bool(step["ensure_document"])
+                if app in ("wps_writer", "wps", "wps_office"):
+                    from manual_agent.wps_app import open_wps_writer
+                    return open_wps_writer(
+                        desktop,
+                        path=exe or None,
+                        attach_existing=attach_existing,
+                        wait_s=wait_val,
+                        ensure_document=ensure_document,
+                    )
+                if not exe:
+                    raise ValueError("desktop_open_app requires exe/path unless app=wps_writer")
+                return desktop.open_app(
+                    exe,
+                    attach_existing=attach_existing,
+                    wait_s=wait_val,
+                    window_name_re=self._step_arg(step, context, "window_name_re"),
+                )
+
+            info = await asyncio.to_thread(_open)
+            outputs[step.get("output_key") or "window"] = info
+            return info
+
+        if tool_name == "desktop_attach_window":
+            name_re = self._step_arg(step, context, "name_re", "window_name_re") or r"WPS Office|WPS文字|WPS 文字"
+            from manual_agent.wps_app import wps_window_score
+            _score_fn = wps_window_score
+
+            def _attach() -> dict[str, Any]:
+                return desktop.attach_window(
+                    name_re=str(name_re),
+                    timeout_s=timeout_s,
+                    _score_fn=_score_fn,
+                )
+
+            info = await asyncio.to_thread(_attach)
+            outputs[step.get("output_key") or "window"] = info
+            return info
+
+        if tool_name == "desktop_observe":
+            max_depth = step.get("max_depth")
+            max_controls = step.get("max_controls")
+            if step.get("args"):
+                max_depth = step["args"].get("max_depth", max_depth)
+                max_controls = step["args"].get("max_controls", max_controls)
+
+            def _obs() -> dict[str, Any]:
+                return desktop.observe(
+                    max_depth=int(max_depth) if max_depth is not None else None,
+                    max_controls=int(max_controls) if max_controls is not None else None,
+                )
+
+            observe = await asyncio.to_thread(_obs)
+            output_key = step.get("output_key") or "observe"
+            outputs[output_key] = observe
+            return {"output_key": output_key, "observe": observe}
+
+        if tool_name == "desktop_click":
+            selector = self._step_arg(step, context, "selector")
+            name = self._step_arg(step, context, "name", "text")
+            control_type = self._step_arg(step, context, "control_type")
+            if not selector and step.get("selector_key"):
+                selectors = self._selectors_for(manual, step, context)
+                selector = selectors[0] if selectors else None
+            if not selector and not name:
+                raise ValueError(f"desktop_click step missing selector/name: {step.get('name')}")
+
+            def _click() -> dict[str, Any]:
+                if selector:
+                    return desktop.click(str(selector), timeout_s=timeout_s)
+                return desktop.click_name(
+                    str(name),
+                    control_type=str(control_type) if control_type else None,
+                    timeout_s=timeout_s,
+                )
+
+            result = await asyncio.to_thread(_click)
+            if result.get("selector_used"):
+                self._remember_selector(step, str(result["selector_used"]), selectors_used)
+            return result
+
+        if tool_name == "desktop_type_text":
+            text = self._step_arg(step, context, "text", "value", "value_template", "value_key", "value_arg")
+            if text is None:
+                text = ""
+            selector = self._step_arg(step, context, "selector")
+            clear = bool(step.get("clear", False))
+            if "clear" in (step.get("args") or {}):
+                clear = bool(step["args"]["clear"])
+            focus_doc = bool(step.get("focus_document_first", False))
+            if "focus_document_first" in (step.get("args") or {}):
+                focus_doc = bool(step["args"]["focus_document_first"])
+
+            def _type() -> dict[str, Any]:
+                return desktop.type_text(
+                    str(text),
+                    selector=str(selector) if selector else None,
+                    clear=clear,
+                    focus_document_first=focus_doc,
+                )
+
+            result = await asyncio.to_thread(_type)
+            outputs[step.get("output_key") or "typed_length"] = result.get("text_length")
+            return result
+
+        if tool_name == "desktop_press":
+            key = self._step_arg(step, context, "key", "keys")
+            if not key:
+                raise ValueError(f"desktop_press step missing key: {step.get('name')}")
+
+            def _press() -> dict[str, Any]:
+                return desktop.press(str(key))
+
+            return await asyncio.to_thread(_press)
+
+        if tool_name == "desktop_wait_for_name":
+            name = self._step_arg(step, context, "name", "text")
+            if not name:
+                raise ValueError(f"desktop_wait_for_name missing name: {step.get('name')}")
+            control_type = self._step_arg(step, context, "control_type")
+
+            def _wait() -> dict[str, Any]:
+                return desktop.wait_for_name(
+                    str(name),
+                    control_type=str(control_type) if control_type else None,
+                    timeout_s=timeout_s,
+                )
+
+            result = await asyncio.to_thread(_wait)
+            outputs[step.get("output_key") or "wait_control"] = result
+            return result
+
+        if tool_name == "desktop_save_as":
+            path = self._step_arg(step, context, "path", "path_template")
+            if not path:
+                raise ValueError(f"desktop_save_as missing path: {step.get('name')}")
+            file_type = self._step_arg(step, context, "file_type") or "docx"
+            open_dialog = bool(step.get("open_dialog", True))
+            if "open_dialog" in (step.get("args") or {}):
+                open_dialog = bool(step["args"]["open_dialog"])
+
+            from manual_agent.wps_app import WPS_SAVE_AS_PROFILE
+
+            def _save() -> dict[str, Any]:
+                return desktop.save_as(
+                    path,
+                    file_type=str(file_type),
+                    profile=WPS_SAVE_AS_PROFILE,
+                    timeout_s=timeout_s,
+                    open_dialog=open_dialog,
+                )
+
+            result = await asyncio.to_thread(_save)
+            outputs[step.get("output_key") or "saved_path"] = result.get("path")
+            return result
+
+        if tool_name == "desktop_screenshot":
+            path = self._step_arg(step, context, "path", "path_template")
+
+            def _shot() -> Path:
+                return desktop.screenshot(
+                    Path(path) if path else self._screenshot_path(step.get("name") or "desktop_step")
+                )
+
+            shot = await asyncio.to_thread(_shot)
+            outputs[step.get("output_key") or "screenshot_path"] = str(shot)
+            return {"path": str(shot)}
+
+        if tool_name == "desktop_focus_document":
+            result = await asyncio.to_thread(desktop.focus_document)
+            outputs[step.get("output_key") or "focus"] = result
+            return result
+
+        if tool_name == "desktop_new_blank_document":
+            wait_s = self._step_arg(step, context, "wait_s")
+            wait_val = float(wait_s) if wait_s is not None else None
+
+            from manual_agent.wps_app import new_wps_blank_document
+
+            def _new_blank() -> dict[str, Any]:
+                return new_wps_blank_document(
+                    desktop,
+                    wait_s=wait_val,
+                )
+
+            result = await asyncio.to_thread(_new_blank)
+            outputs[step.get("output_key") or "new_document"] = result
+            return result
+
+        if tool_name == "desktop_go_line":
+            line = self._step_arg(step, context, "line")
+            line_n = int(line) if line is not None else 1
+            focus_doc = bool(step.get("focus_document_first", True))
+            if "focus_document_first" in (step.get("args") or {}):
+                focus_doc = bool(step["args"]["focus_document_first"])
+
+            def _go() -> dict[str, Any]:
+                return desktop.go_line(line_n, focus_document_first=focus_doc)
+
+            result = await asyncio.to_thread(_go)
+            outputs[step.get("output_key") or "go_line"] = result
+            return result
+
+        if tool_name == "desktop_select_line":
+            line = self._step_arg(step, context, "line")
+            line_n = int(line) if line is not None else 1
+            focus_doc = bool(step.get("focus_document_first", True))
+            if "focus_document_first" in (step.get("args") or {}):
+                focus_doc = bool(step["args"]["focus_document_first"])
+
+            def _sel_line() -> dict[str, Any]:
+                return desktop.select_line(line_n, focus_document_first=focus_doc)
+
+            result = await asyncio.to_thread(_sel_line)
+            outputs[step.get("output_key") or "selection"] = result
+            return result
+
+        if tool_name == "desktop_select_all":
+            focus_doc = bool(step.get("focus_document_first", True))
+            if "focus_document_first" in (step.get("args") or {}):
+                focus_doc = bool(step["args"]["focus_document_first"])
+
+            def _sel_all() -> dict[str, Any]:
+                return desktop.select_all(focus_document_first=focus_doc)
+
+            result = await asyncio.to_thread(_sel_all)
+            outputs[step.get("output_key") or "selection"] = result
+            return result
+
+        if tool_name == "desktop_apply_format":
+            action = self._step_arg(step, context, "action", "format")
+            if not action:
+                raise ValueError(f"desktop_apply_format missing action: {step.get('name')}")
+            select_mode = self._step_arg(step, context, "select") or "line"
+            line = self._step_arg(step, context, "line")
+            line_n = int(line) if line is not None else None
+            focus_doc = bool(step.get("focus_document_first", True))
+            if "focus_document_first" in (step.get("args") or {}):
+                focus_doc = bool(step["args"]["focus_document_first"])
+
+            def _fmt() -> dict[str, Any]:
+                return desktop.apply_format(
+                    str(action),
+                    line=line_n,
+                    select=str(select_mode),
+                    focus_document_first=focus_doc,
+                )
+
+            result = await asyncio.to_thread(_fmt)
+            outputs[step.get("output_key") or "format"] = result
+            return result
+
+        raise ValueError(f"Unsupported desktop tool: {tool_name}")
 
     def _maybe_condition_skip(
         self,
@@ -468,8 +851,12 @@ class ManualRunner:
 
         selector_used: str | None = None
         fallback_index: int | None = None
-        if safety.get("validate_selector_on_skip", True) and (
-            step.get("selector") or step.get("selector_key")
+        tool_name = str(step.get("tool") or "")
+        if (
+            safety.get("validate_selector_on_skip", True)
+            and (step.get("selector") or step.get("selector_key"))
+            and tool_name.startswith("browser_")
+            and self.browser is not None
         ):
             selector_used, _, fallback_index = await self._resolve_locator(manual, step, context)
             self._remember_selector(step, selector_used, selectors_used)
@@ -488,6 +875,8 @@ class ManualRunner:
         outputs: dict[str, Any],
         selectors_used: dict[str, str],
     ) -> dict[str, Any]:
+        if self.browser is None:
+            raise RuntimeError("browser_upload_file requires BrowserTool")
         file_path_value = self._step_arg(step, context, "file_path", "file_path_template", "file_path_arg")
         if not file_path_value and step.get("skip_if_missing_arg"):
             return {"skipped": True, "reason": "missing_file_path"}
@@ -635,6 +1024,8 @@ class ManualRunner:
         context: dict[str, Any],
         state_name: str | None = None,
     ) -> tuple[str, dict[str, Any], int]:
+        if self.browser is None:
+            raise RuntimeError("Element state reads require BrowserTool")
         state_definition = self._state_definition(manual, state_name) if state_name else {}
         step_with_state_selector = dict(step)
         if not step_with_state_selector.get("selector_key") and state_definition.get("selector_key"):
@@ -660,6 +1051,8 @@ class ManualRunner:
         context: dict[str, Any],
         state: str = "visible",
     ) -> tuple[str, Any, int]:
+        if self.browser is None:
+            raise RuntimeError("Locator resolution requires BrowserTool")
         selectors = self._selectors_for(manual, step, context)
         if not selectors:
             raise ValueError(f"No selector defined for step: {step.get('name')}")
@@ -753,10 +1146,6 @@ class ManualRunner:
         return elements
 
     async def _set_text(self, locator: Any, text: str, step: dict[str, Any]) -> None:
-        # Check if target is a contenteditable element (e.g. Draft.js editors).
-        # fill() works for <input>/<textarea> but doesn't update Draft.js internal
-        # state, causing publish buttons to think the editor is empty.
-        # keyboard.type() fires real key events that Draft.js listens to.
         is_ce = False
         try:
             is_ce = await locator.evaluate(
@@ -951,6 +1340,36 @@ class ManualRunner:
         for condition in conditions:
             if not isinstance(condition, dict):
                 continue
+            if "window_name_matches" in condition:
+                pattern = str(self._render_value(condition["window_name_matches"], context))
+                window_name = str(result.get("window_name") or "")
+                if not window_name and self.desktop is not None:
+                    try:
+                        window_name = str(self.desktop.window_info().get("window_name") or "")
+                    except Exception:
+                        window_name = str((outputs.get("window") or {}).get("window_name") or "")
+                if not re.search(pattern, window_name or ""):
+                    raise RuntimeError(
+                        f"window_name_matches failed: pattern={pattern!r} name={window_name!r}"
+                    )
+            if "control_name_exists" in condition:
+                name = str(self._render_value(condition["control_name_exists"], context))
+                if self.desktop is None:
+                    raise RuntimeError("control_name_exists requires DesktopTool")
+                try:
+                    await asyncio.to_thread(
+                        self.desktop.wait_for_name,
+                        name,
+                        timeout_s=float(condition.get("timeout_s") or 3.0),
+                    )
+                except Exception as exc:
+                    raise RuntimeError(f"control_name_exists failed for {name!r}: {exc}") from exc
+            if "file_exists" in condition:
+                path_val = self._render_value(condition["file_exists"], context)
+                if not path_val:
+                    path_val = result.get("path") or outputs.get("saved_path")
+                if not path_val or not Path(str(path_val)).is_file():
+                    raise RuntimeError(f"file_exists failed: {path_val!r}")
             if "state_is" in condition:
                 state_name = str(self._render_value(condition["state_is"], context))
                 _, element_state, _ = await self._read_step_element_state(
@@ -992,8 +1411,10 @@ class ManualRunner:
                     raise RuntimeError(f"Element state condition failed: {match['failed_condition']}")
             if "url_contains" in condition:
                 expected = str(self._render_value(condition["url_contains"], context))
-                if expected not in self.browser.page.url:
-                    raise RuntimeError(f"URL does not contain {expected}: {self.browser.page.url}")
+                if self.browser is None or expected not in self.browser.page.url:
+                    raise RuntimeError(
+                        f"URL does not contain {expected}: {getattr(getattr(self.browser, 'page', None), 'url', None)}"
+                    )
             if "min_results" in condition:
                 min_results = int(condition["min_results"])
                 results = result.get("results") or outputs.get(step.get("results_key") or "results") or []
@@ -1005,7 +1426,7 @@ class ManualRunner:
                     raise RuntimeError(f"Expected output to exist: {key}")
             visible_value = condition.get("selector_visible") or condition.get("visible")
             selector_key = visible_value if not isinstance(visible_value, bool) else None
-            if selector_key:
+            if selector_key and self.browser is not None:
                 selectors = self._selectors_for(manual, {"selector_key": selector_key}, context)
                 if not selectors:
                     raise RuntimeError(f"Unknown selector key in success condition: {selector_key}")
@@ -1030,8 +1451,9 @@ class ManualRunner:
             if "text_contains" in condition and not condition.get("selector_key"):
                 expected_text = str(self._render_value(condition["text_contains"], context))
                 body_text = outputs.get("observe", {}).get("body_text", "")
-                if expected_text not in body_text:
-                    raise RuntimeError(f"Observed body text does not contain: {expected_text}")
+                snap = outputs.get("observe", {}).get("snapshot_text", "")
+                if expected_text not in body_text and expected_text not in snap:
+                    raise RuntimeError(f"Observed text does not contain: {expected_text}")
 
     def _is_element_state_condition(self, condition: dict[str, Any]) -> bool:
         if condition.get("selector_key") and len(condition) == 1:
@@ -1136,6 +1558,9 @@ class ManualRunner:
 
         step_name = step.get("name") or "manual_step"
         fingerprint = f"fallback-selector::{manual_name}::{selector_key}::{selector_used}"
+        page_url = None
+        if self.browser is not None and getattr(self.browser, "page", None) is not None:
+            page_url = self.browser.page.url
         candidate = self.candidate_manager.create(
             target_manual=manual_name,
             summary=(
@@ -1156,7 +1581,7 @@ class ManualRunner:
                 "selector_key": selector_key,
                 "selector_used": selector_used,
                 "fallback_index": fallback_index,
-                "url": self.browser.page.url if self.browser.page else None,
+                "url": page_url,
                 "success_conditions": step.get("success_conditions", step.get("success_condition")),
                 "dry_run": context.get("dry_run", True),
             },
@@ -1201,10 +1626,16 @@ class ManualRunner:
         handlers = step.get("failure_handlers") or step.get("failure_handling")
         if handlers and "screenshot" not in str(handlers):
             return None
-        if not self.browser.page:
+        path = self._screenshot_path(step_name)
+        if self.desktop is not None and getattr(self.desktop, "_window", None) is not None:
+            try:
+                return await asyncio.to_thread(self.desktop.screenshot, path)
+            except Exception:
+                pass
+        if self.browser is None or not getattr(self.browser, "page", None):
             return None
         try:
-            return await self.browser.screenshot(self._screenshot_path(step_name))
+            return await self.browser.screenshot(path)
         except Exception:
             return None
 
@@ -1215,6 +1646,8 @@ class ManualRunner:
         context: dict[str, Any],
     ) -> dict[str, Any]:
         if not self.config.detect_human_blockers:
+            return {"needs_human": False}
+        if self.browser is None or not getattr(self.browser, "page", None):
             return {"needs_human": False}
 
         manual_config = manual.get("human_checkpoints") or {}
