@@ -169,6 +169,8 @@ OOXML 解析 `format_matrix.docx` 确认：`bold_runs=2, italic_runs=1, underlin
 | `wps/set_indent.yaml` | 增减缩进 | `desktop_apply_format` |
 | `wps/set_font_size.yaml` | **绝对字号（磅）** | `desktop_set_font_size` → `set_wps_font_size` |
 | `wps/set_font_name.yaml` | **中文字体名** | `desktop_set_font_name` → `set_wps_font_name` |
+| `wps/set_line_spacing.yaml` | **行距** | `desktop_set_paragraph` → `set_wps_paragraph` |
+| `wps/set_first_line_indent.yaml` | **首行缩进** | `desktop_set_paragraph` → `set_wps_paragraph` |
 | `wps/format_styles.yaml` | 组合意图（标题粗+列表） | `manual_run` 嵌套上面 |
 
 编排型 benchmark（`stage2_benchmark`）**不在 manuals/**，已在 `experiments/wps_stage2_run.py`。
@@ -282,9 +284,10 @@ Dry-run 验证通过：`python experiments/wps_stage2_run.py --dry-run` → PASS
 - [x] 产品化：`fill_control_text` + `set_wps_font_size` + `manuals/wps/set_font_size.yaml` + executor/manual_executor 接线
 - [x] **中文字体名 黑体**：Ctrl+D → Name=中文字体(T) → fill → 确定；OOXML `eastAsia=黑体`（2026-07-12）
 - [x] 产品化：`set_wps_font_name` + `manuals/wps/set_font_name.yaml` + executor/manual_executor 接线
+- [x] **段落行距 + 首行缩进**：Alt+O,P → 行距/特殊格式 ListItem → 确定；OOXML `line=360` + `firstLine`（2026-07-12）
+- [x] 产品化：`set_wps_paragraph` + `set_line_spacing` / `set_first_line_indent` manuals + executor 接线
 - [ ] 完整桌面 ReAct Planner 对照（二阶段后半 / 可选）
-- [ ] （可选）字体颜色同对话框手册
-- [ ] （可选）段落对话框：行距 / 首行缩进
+- [ ] （可选）字体颜色：色板无稳定 UIA Name，暂不产品化
 - [ ] （可选）查找/替换（Ctrl+F/H UIA 已可见）
 - [ ] （可选）`desktop_observe` 增强：附带顶层对话框摘要 / 或 `attach` 到 `KxWpsFontDlg`
 - [ ] （可选）Ribbon 悬停解析：`KTipWidget` 顶层窗读命令名 + 坐标点击（仅 L3 降级，不进 Planner）
@@ -549,7 +552,71 @@ OOXML：`w:rFonts w:eastAsia="黑体"`。产物：`artifacts/wps/font_name_probe
 | 中文字体名 | ✓ set_font_name |
 | 标题样式 | ✓ apply_heading |
 | 缩进 | ✓ set_indent（热键） |
-| 字体颜色 | ✗ 待探（对话框/色板） |
-| 行距 / 首行缩进精确值 | 段落对话框 UIA 可见，未产品化 |
+| 行距 | ✓ set_line_spacing（段落对话框） |
+| 首行缩进 | ✓ set_first_line_indent（段落对话框） |
+| 字体颜色 | ✗ 色板无稳定 UIA Name（KDColorCombobox）；暂不产品化 |
+| 查找/替换 | 对话框 UIA 可见，未产品化 |
+| 插入表格/图片/页眉 | 未探 |
+
+---
+
+## 段落对话框产品路径（2026-07-12）
+
+探针：`python experiments/wps_color_para_probe.py --only paragraph`  
+产品验证：`python experiments/wps_paragraph_product_verify.py`  
+结果：`logs/wps_color_para_probe/summary.json` → **paragraph.success=true**
+
+### 路径（已验证）
+
+```text
+选区（select_paragraph / select_line / select_all）
+  → Alt+O, P   # 或备选 Ctrl+Shift+M
+  → wait_for_name(段落|行距|缩进和间距)
+  → 行距(N) ComboBox → ListItem "1.5 倍行距" / "单倍行距" / "2 倍行距"
+  → 特殊格式(S) ComboBox → ListItem "首行缩进"
+  → click 确定
+  → Esc 兜底
+```
+
+OOXML：
+- 1.5 倍行距 → `w:spacing w:line="360" w:lineRule="auto"`
+- 首行缩进 → `w:ind w:firstLine="420" w:firstLineChars="200"`（具体值随默认字符宽度）
+
+产物：`artifacts/wps/paragraph_probe.docx` / `paragraph_product.docx`。
+
+### 产品接线
+
+| 层 | 内容 |
+|----|------|
+| `wps_app.set_wps_paragraph` | Alt+O,P + 行距/特殊格式 ListItem + OK |
+| tool | `desktop_set_paragraph`（executor + manual_executor） |
+| 手册 | `set_line_spacing.yaml`、`set_first_line_indent.yaml` |
+| Planner | 仅列工具名；不写 Alt+O / ComboBox 细节 |
+
+别名：`1.5` / `single` / `double` → 对应 ListItem 中文名。
+
+### 字体颜色（同日探测，未产品化）
+
+- 字体对话框有 `Name=字体颜色(C),ControlType=Group` class `kd::expand::KDColorCombobox`
+- 展开后 **无稳定命名色块 ListItem**（点「自动」易误触 chrome「自动保存」）
+- OOXML 无 `w:color` → `success=false`
+- 后续若要支持：需 L3 坐标色板 / 其他入口；**不进当前手册**
+
+### 常用文档功能覆盖（现实对照）
+
+| 常见功能 | 状态 |
+|----------|------|
+| 打开/新建/写正文 | ✓ 手册 |
+| 保存 docx / 导出 PDF | ✓ |
+| 加粗/倾斜/下划线 | ✓ |
+| 对齐 | ✓ set_alignment |
+| 列表 | ✓ apply_list |
+| 相对字号 / 绝对字号 | ✓ grow/shrink + set_font_size |
+| 中文字体名 | ✓ set_font_name |
+| 标题样式 | ✓ apply_heading |
+| 缩进（热键增减） | ✓ set_indent |
+| 行距 | ✓ set_line_spacing |
+| 首行缩进 | ✓ set_first_line_indent |
+| 字体颜色 | ✗ 色板无稳定 UIA Name |
 | 查找/替换 | 对话框 UIA 可见，未产品化 |
 | 插入表格/图片/页眉 | 未探 |

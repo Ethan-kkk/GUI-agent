@@ -628,6 +628,32 @@ class Executor:
                     timeout_s=timeout_s,
                     prefer_chinese=bool(args.get("prefer_chinese", True)),
                 )
+            if tool_name == "desktop_set_paragraph":
+                from manual_agent.wps_app import set_wps_paragraph
+                line_spacing = args.get("line_spacing") or args.get("spacing")
+                first = args.get("first_line_indent")
+                if first is None:
+                    indent_flag = None
+                elif isinstance(first, bool):
+                    indent_flag = first
+                else:
+                    indent_flag = str(first).strip().lower() in (
+                        "1", "true", "yes", "on", "首行", "首行缩进",
+                    )
+                if (line_spacing is None or str(line_spacing).strip() == "") and indent_flag is None:
+                    raise ValueError("desktop_set_paragraph requires line_spacing and/or first_line_indent")
+                line = args.get("line")
+                paragraph = args.get("paragraph")
+                return set_wps_paragraph(
+                    desktop,
+                    line_spacing=str(line_spacing) if line_spacing not in (None, "") else None,
+                    first_line_indent=indent_flag,
+                    line=int(line) if line is not None else None,
+                    paragraph=int(paragraph) if paragraph is not None else None,
+                    select=str(args.get("select") or ("paragraph" if paragraph else "paragraph")),
+                    focus_document_first=bool(args.get("focus_document_first", True)),
+                    timeout_s=timeout_s,
+                )
             raise ValueError(f"Unknown desktop tool: {tool_name}")
 
         try:

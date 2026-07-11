@@ -1,0 +1,32 @@
+task_name: wps_set_line_spacing
+description: 设置段落行距（段落对话框：Alt+O,P → 行距）。支持 1.5 / 单倍 / 2 倍等别名。
+platform: desktop
+args_schema:
+  line_spacing:
+    type: string
+    required: true
+    description: "1.5 | single | double | 1.5 倍行距 | 单倍行距 | 2 倍行距 …"
+  paragraph:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+    description: paragraph | line | all
+defaults:
+  line_spacing: "1.5"
+  paragraph: 1
+  select: paragraph
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: set_line_spacing
+    tool: desktop_set_paragraph
+    args:
+      line_spacing: "{line_spacing}"
+      paragraph: "{paragraph}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

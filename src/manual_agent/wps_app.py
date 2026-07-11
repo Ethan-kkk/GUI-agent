@@ -666,3 +666,266 @@ def set_wps_font_name(
         "ok": ok_info,
         "method": "ctrl_d_font_dialog",
     }
+
+
+# Proven on WPS 12 CN (2026-07-12): Alt+O, P → 段落 dialog
+# 行距 ListItem "1.5 倍行距" → OOXML w:spacing w:line=360 w:lineRule=auto
+# 特殊格式 "首行缩进" → OOXML w:ind w:firstLine / firstLineChars
+WPS_PARAGRAPH_OPEN_SEQUENCES: tuple[tuple[tuple[str, float], ...], ...] = (
+    (("Alt+O", 0.35), ("P", 0.6)),
+    (("Ctrl+Shift+M", 0.7),),
+)
+
+WPS_LINE_SPACING_ALIASES: dict[str, tuple[str, ...]] = {
+    "single": ("单倍行距", "单倍"),
+    "1": ("单倍行距", "单倍"),
+    "1.0": ("单倍行距", "单倍"),
+    "1.5": ("1.5 倍行距", "1.5倍行距", "1.5 倍"),
+    "1.5x": ("1.5 倍行距", "1.5倍行距"),
+    "double": ("2 倍行距", "2倍行距", "双倍行距"),
+    "2": ("2 倍行距", "2倍行距"),
+    "2.0": ("2 倍行距", "2倍行距"),
+    "multiple": ("多倍行距",),
+    "exact": ("固定值",),
+    "fixed": ("固定值",),
+}
+
+WPS_PARAGRAPH_OK_NAMES: tuple[str, ...] = ("确定", "OK", "Ok")
+
+
+def _select_range(
+    dt,
+    *,
+    line: int | None,
+    paragraph: int | None,
+    select: str,
+    focus_document_first: bool,
+) -> dict[str, Any]:
+    mode = (select or "paragraph").strip().lower()
+    if mode == "all":
+        return dt.select_all(focus_document_first=focus_document_first)
+    if mode == "line":
+        return dt.select_line(
+            1 if line is None else int(line),
+            focus_document_first=focus_document_first,
+        )
+    if mode == "none":
+        if focus_document_first:
+            dt.focus_document()
+        return {"selected": "none"}
+    return dt.select_paragraph(
+        1 if paragraph is None else int(paragraph),
+        focus_document_first=focus_document_first,
+    )
+
+
+def _open_wps_paragraph_dialog(dt, *, timeout_s: float = 5.0) -> dict[str, Any]:
+    import time
+
+    last_err: Exception | None = None
+    for seq in WPS_PARAGRAPH_OPEN_SEQUENCES:
+        try:
+            dt.press("Esc")
+            time.sleep(0.1)
+        except Exception:
+            pass
+        if True:
+            try:
+                dt.focus_document()
+            except Exception:
+                pass
+        for keys, pause in seq:
+            dt.press(keys)
+            time.sleep(pause)
+        for name in ("段落", "行距", "行距(N)", "缩进和间距(I)"):
+            try:
+                dt.wait_for_name(name, timeout_s=min(1.8, timeout_s))
+                return {"opened": True, "method": seq, "seen": name}
+            except Exception as exc:
+                last_err = exc
+                continue
+    raise RuntimeError(f"WPS paragraph dialog did not open; last={last_err}")
+
+
+def _click_list_item_names(dt, names: tuple[str, ...] | list[str], *, timeout_s: float = 1.5) -> dict[str, Any]:
+    last_err: Exception | None = None
+    for name in names:
+        if not name:
+            continue
+        for ctype in ("ListItem", "MenuItem", None):
+            try:
+                if ctype:
+                    info = dt.click_name(str(name), control_type=ctype, timeout_s=timeout_s)
+                else:
+                    info = dt.click_name(str(name), timeout_s=timeout_s)
+                return {"name": name, "control_type": ctype, **info}
+            except Exception as exc:
+                last_err = exc
+                continue
+        try:
+            item = dt.find_control(f"Name={name},ControlType=ListItem", timeout_s=timeout_s)
+            try:
+                item.GetSelectionItemPattern().Select()
+                return {"name": name, "method": "SelectionItem"}
+            except Exception:
+                item.Click()
+                return {"name": name, "method": "Click"}
+        except Exception as exc:
+            last_err = exc
+            continue
+    raise RuntimeError(f"List item not found among {names}; last={last_err}")
+
+
+def set_wps_paragraph(
+    dt,
+    *,
+    line_spacing: str | None = None,
+    first_line_indent: bool | None = None,
+    line: int | None = None,
+    paragraph: int | None = None,
+    select: str = "paragraph",
+    focus_document_first: bool = True,
+    timeout_s: float = 5.0,
+) -> dict[str, Any]:
+    """Set paragraph attributes via the WPS paragraph dialog (Alt+O, P).
+
+    line_spacing: alias (1.5 / single / double) or exact ListItem name (e.g. '1.5 倍行距')
+    first_line_indent: True → 特殊格式=首行缩进; False → leave unchanged (no '无' force yet)
+    """
+    import time
+
+    if line_spacing is None and first_line_indent is None:
+        raise ValueError("set_wps_paragraph requires line_spacing and/or first_line_indent")
+
+    selection = _select_range(
+        dt,
+        line=line,
+        paragraph=paragraph,
+        select=select,
+        focus_document_first=focus_document_first,
+    )
+
+    open_info = _open_wps_paragraph_dialog(dt, timeout_s=timeout_s)
+    time.sleep(0.25)
+
+    spacing_info: dict[str, Any] | None = None
+    if line_spacing is not None and str(line_spacing).strip() != "":
+        raw = str(line_spacing).strip()
+        alias_key = raw.lower().strip()
+        compact = alias_key.replace(" ", "")
+        candidates: list[str] = []
+        # Prefer exact WPS ListItem labels first (aliases expand to Chinese names).
+        if alias_key in WPS_LINE_SPACING_ALIASES:
+            candidates.extend(WPS_LINE_SPACING_ALIASES[alias_key])
+        for k, vals in WPS_LINE_SPACING_ALIASES.items():
+            if compact == k.replace(" ", "") or compact in {v.replace(" ", "") for v in vals}:
+                candidates.extend(vals)
+        if compact in ("1.5", "1.5x", "1.5倍", "1.5倍行距"):
+            candidates.extend(WPS_LINE_SPACING_ALIASES["1.5"])
+        candidates.append(raw)
+        candidates = list(dict.fromkeys(candidates))
+
+        combo = None
+        combo_how = None
+        for sel in (
+            "Name=行距(N),ControlType=ComboBox",
+            "Name=行距(N)",
+            "Name=行距,ControlType=ComboBox",
+        ):
+            try:
+                combo = dt.find_control(sel, timeout_s=min(1.5, timeout_s))
+                combo_how = sel
+                break
+            except Exception:
+                continue
+        if combo is not None:
+            try:
+                combo.Click()
+                time.sleep(0.25)
+            except Exception:
+                pass
+        else:
+            try:
+                dt.click_name("行距(N)", control_type="ComboBox", timeout_s=1.5)
+                time.sleep(0.25)
+            except Exception:
+                try:
+                    dt.click_name("行距", timeout_s=1.0)
+                    time.sleep(0.25)
+                except Exception:
+                    pass
+        spacing_info = {
+            "combo": combo_how,
+            "candidates": candidates,
+            "pick": _click_list_item_names(dt, candidates, timeout_s=1.2),
+        }
+        time.sleep(0.2)
+
+    indent_info: dict[str, Any] | None = None
+    if first_line_indent is True:
+        special_how = None
+        for sel in (
+            "Name=特殊格式(S),ControlType=ComboBox",
+            "Name=特殊格式(S)",
+            "Name=特殊,ControlType=ComboBox",
+        ):
+            try:
+                ctrl = dt.find_control(sel, timeout_s=min(1.5, timeout_s))
+                special_how = sel
+                try:
+                    ctrl.Click()
+                except Exception:
+                    pass
+                time.sleep(0.25)
+                break
+            except Exception:
+                continue
+        if special_how is None:
+            try:
+                dt.click_name("特殊格式(S)", control_type="ComboBox", timeout_s=1.5)
+                time.sleep(0.25)
+                special_how = "click_name:特殊格式(S)"
+            except Exception as exc:
+                raise RuntimeError(f"特殊格式 ComboBox not found: {exc}") from exc
+        indent_info = {
+            "special_combo": special_how,
+            "pick": _click_list_item_names(dt, ("首行缩进",), timeout_s=1.2),
+        }
+        time.sleep(0.2)
+
+    ok_info: dict[str, Any] | None = None
+    for name in WPS_PARAGRAPH_OK_NAMES:
+        try:
+            ok_info = dt.click_name(name, control_type="Button", timeout_s=2.0)
+            ok_info = {"ok": True, "name": name, **ok_info}
+            break
+        except Exception:
+            continue
+    if ok_info is None:
+        try:
+            dt.press("Enter")
+            ok_info = {"ok": True, "method": "Enter"}
+        except Exception as exc:
+            try:
+                dt.press("Esc")
+            except Exception:
+                pass
+            raise RuntimeError(f"Could not confirm paragraph dialog: {exc}") from exc
+
+    time.sleep(0.3)
+    try:
+        dt.press("Esc")
+        time.sleep(0.1)
+    except Exception:
+        pass
+
+    return {
+        "selection": selection,
+        "open": open_info,
+        "line_spacing": line_spacing,
+        "spacing": spacing_info,
+        "first_line_indent": first_line_indent,
+        "indent": indent_info,
+        "ok": ok_info,
+        "method": "alt_o_p_paragraph_dialog",
+    }

@@ -48,6 +48,7 @@ SUPPORTED_MANUAL_TOOLS = {
     "desktop_apply_format",
     "desktop_set_font_size",
     "desktop_set_font_name",
+    "desktop_set_paragraph",
 }
 
 DESKTOP_MANUAL_TOOLS = {
@@ -68,6 +69,7 @@ DESKTOP_MANUAL_TOOLS = {
     "desktop_apply_format",
     "desktop_set_font_size",
     "desktop_set_font_name",
+    "desktop_set_paragraph",
 }
 
 
@@ -905,6 +907,72 @@ class ManualRunner:
 
             result = await asyncio.to_thread(_set_font)
             outputs[step.get("output_key") or "font_name"] = result
+            return result
+
+        if tool_name == "desktop_set_paragraph":
+            line_spacing = self._step_arg(step, context, "line_spacing", "spacing", "lineSpacing")
+            first_line_indent = self._step_arg(
+                step, context, "first_line_indent", "firstLineIndent", "indent_first_line"
+            )
+            # treat unresolved placeholders as missing
+            if isinstance(line_spacing, str) and line_spacing.strip() in (
+                "",
+                "{line_spacing}",
+                "{spacing}",
+            ):
+                line_spacing = None
+            indent_flag: bool | None
+            if first_line_indent is None or (
+                isinstance(first_line_indent, str)
+                and first_line_indent.strip() in ("", "{first_line_indent}")
+            ):
+                indent_flag = None
+            elif isinstance(first_line_indent, bool):
+                indent_flag = first_line_indent
+            else:
+                indent_flag = str(first_line_indent).strip().lower() in (
+                    "1",
+                    "true",
+                    "yes",
+                    "on",
+                    "首行",
+                    "首行缩进",
+                )
+            if line_spacing is None and indent_flag is None:
+                raise ValueError(
+                    f"desktop_set_paragraph needs line_spacing and/or first_line_indent: {step.get('name')}"
+                )
+            select_mode = self._step_arg(step, context, "select") or "paragraph"
+            line = self._step_arg(step, context, "line")
+            paragraph = self._step_arg(step, context, "paragraph")
+            line_n = int(line) if line is not None and str(line).strip() not in ("", "{line}") else None
+            para_n = (
+                int(paragraph)
+                if paragraph is not None and str(paragraph).strip() not in ("", "{paragraph}")
+                else None
+            )
+            focus_doc = bool(step.get("focus_document_first", True))
+            if "focus_document_first" in (step.get("args") or {}):
+                focus_doc = bool(step["args"]["focus_document_first"])
+            timeout_override = self._step_arg(step, context, "timeout_s")
+            timeout_val = float(timeout_override) if timeout_override is not None else timeout_s
+
+            from manual_agent.wps_app import set_wps_paragraph
+
+            def _set_para() -> dict[str, Any]:
+                return set_wps_paragraph(
+                    desktop,
+                    line_spacing=str(line_spacing) if line_spacing is not None else None,
+                    first_line_indent=indent_flag,
+                    line=line_n,
+                    paragraph=para_n,
+                    select=str(select_mode),
+                    focus_document_first=focus_doc,
+                    timeout_s=timeout_val,
+                )
+
+            result = await asyncio.to_thread(_set_para)
+            outputs[step.get("output_key") or "paragraph"] = result
             return result
 
         raise ValueError(f"Unsupported desktop tool: {tool_name}")

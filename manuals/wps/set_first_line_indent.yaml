@@ -1,0 +1,27 @@
+task_name: wps_set_first_line_indent
+description: 设置段落首行缩进（段落对话框：特殊格式 → 首行缩进）。
+platform: desktop
+args_schema:
+  paragraph:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+defaults:
+  paragraph: 1
+  select: paragraph
+  first_line_indent: true
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: set_first_line_indent
+    tool: desktop_set_paragraph
+    args:
+      first_line_indent: "{first_line_indent}"
+      paragraph: "{paragraph}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true
