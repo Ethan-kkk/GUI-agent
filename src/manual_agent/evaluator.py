@@ -167,7 +167,7 @@ class ToolCallRecord:
 
 
 class ToolCallLogger:
-    """Append-only JSONL writer for externally callable MCP tool operations."""
+    """Append-only JSONL writer for agent tool-call records."""
 
     def __init__(self, log_path: str | Path = "logs/tool_calls.jsonl") -> None:
         self.log_path = Path(log_path)

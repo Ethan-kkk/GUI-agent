@@ -1,8 +1,10 @@
 task_name: wechat_service_account_placeholder
 description: >
-  微信三阶段任务占位。正式路径将拆成 manuals/wechat/*.yaml：
-  open_wechat / search_contact / open_service_account / follow / send_message。
-  预研结论：主聊天区 UIA 树通常稀疏，执行以键盘 + 截图/视觉为主，UIA 只做窗口附着。
+  微信三阶段任务占位。运行时：任务描述含「微信/wechat」等关键词时，
+  VisionCapability 将整任务委托给 VisionTool CUA 循环（豆包 Seed）。
+  UIA 仅用于附着/前置主窗（wechat_app.py）；主聊天业务区树通常为空。
+  预研笔记：docs/wechat_stage3_research.md。
+  课题对照：打开微信 → 搜索「火眼审阅」→ 选服务号 → 关注 → 发私信。
 platform: desktop
 steps: []
 fallback:

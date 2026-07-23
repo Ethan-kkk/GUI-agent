@@ -31,6 +31,7 @@ SUPPORTED_MANUAL_TOOLS = {
     "browser_screenshot",
     "browser_upload_file",
     "manual_run",
+    "generate_image",
     "desktop_open_app",
     "desktop_kill_processes",
     "desktop_attach_window",
@@ -402,6 +403,42 @@ class ManualRunner:
 
         if str(tool_name).startswith("desktop_"):
             return await self._dispatch_desktop_step(manual, step, context, outputs, selectors_used)
+
+        if tool_name == "generate_image":
+            from manual_agent.image_tool import get_image_tool
+
+            prompt = self._step_arg(step, context, "prompt", "prompt_template", "keyword")
+            if not prompt:
+                raise ValueError(f"generate_image step missing prompt: {step.get('name')}")
+            size = self._step_arg(step, context, "size") or "1024x1024"
+            quality = self._step_arg(step, context, "quality") or "standard"
+            output_path = self._step_arg(step, context, "output_path", "output")
+
+            if context.get("dry_run", True):
+                return {
+                    "skipped": True,
+                    "reason": "dry_run",
+                    "prompt": str(prompt)[:120],
+                    "size": str(size),
+                }
+
+            tool = get_image_tool()
+            result = await asyncio.to_thread(
+                tool.generate_image,
+                str(prompt),
+                size=str(size),
+                quality=str(quality),
+                output_path=str(output_path) if output_path else None,
+            )
+            if isinstance(result, dict) and result.get("ok"):
+                img_path = result.get("path")
+                if img_path:
+                    outputs["image_path"] = str(img_path)
+                    context["image_path"] = str(img_path)
+                    if step.get("output_key"):
+                        outputs[str(step["output_key"])] = str(img_path)
+                return result
+            raise RuntimeError(result.get("error", "Image generation failed"))
 
         if tool_name == "manual_run":
             nested_name = self._step_arg(step, context, "manual", "manual_name", "name")

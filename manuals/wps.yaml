@@ -1,11 +1,15 @@
 task_name: wps_index
-description: WPS 客户端手册索引。具体可执行流程见 manuals/wps/*.yaml（桌面 UIA 接入中）。
+description: >
+  WPS 客户端手册索引。细粒度流程见 manuals/wps/*.yaml。
+  自然语言「写报告/文章并导出」优先走 WPSDocumentGenerationCapability
+  （DocumentSpec → 确定性 manual 流水线），而不是逐步 ReAct 猜参数。
 platform: desktop
 app: wps_writer
 notes:
-  - 底层使用 DesktopTool (Windows UIA)，不是 Playwright。
-  - 先用 experiments/wps_uia_probe.py dump 控件树再写 selector。
-  - 默认 wps.exe 自动发现；也可在 args 里传 exe 路径。
+  - 底层使用 DesktopTool (Windows UIA) + wps_app.py 领域 profile，不是 Playwright。
+  - CLI 需加 --desktop 才会注册 WPS capability 并启用桌面原语。
+  - 探测脚本：experiments/wps_uia_probe.py 等；格式能力见 docs/wps_document_capability.md。
+  - 默认自动发现 wps.exe；也可在 args 里传 exe 路径。
 steps: []
 fallback:
   planner: true

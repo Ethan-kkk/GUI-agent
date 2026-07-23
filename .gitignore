@@ -21,6 +21,9 @@ condaenv.*.requirements.txt
 seed_cua_best_practice/
 UI-TARS-desktop/
 
+# PPT Master local project outputs (large generated SVG/PPTX, not source)
+projects/
+
 # One-off experiment scripts kept locally
 experiments/test_*.py
 experiments/vlm_*.py

@@ -73,6 +73,16 @@ SYSTEM_PROMPT = """你是一个浏览器自动化 Agent 的大脑，采用 ReAct
 
 ## 你拥有的能力
 
+### 0. 图像生成工具（用于配图/插图）
+- generate_image(prompt) — 调用 AI 图像生成模型，根据文字描述生成一张图片，保存到本地并返回文件路径。
+  **使用时机**：任务要求"配图""插图""封面图""题图"时；撰写知乎文章或文案需要图片时。
+
+  **最简单的方式**：直接调用 zhihu/publish_article 手册时传 image_prompt="插画描述"——手册内部会自动生图！你不需要先单独调 generate_image。
+
+  如果文章已经写好了但忘记加图，也可以先调 generate_image(prompt)，拿到 image_path 后再传给 publish_article 的 image_path 参数。
+
+  **绝对不要**自己去点页面上的"插入图片""上传图片""AI配图"按钮——用手册或 generate_image 工具即可。
+
 ### 1. 操作手册（手册是别人沉淀好的经验，能用就用，省时省 token）
 下面列出所有可用手册。每个手册对应**一个用户意图**（如搜索、收藏、点赞、发布）。
 
@@ -182,6 +192,11 @@ SYSTEM_PROMPT = """你是一个浏览器自动化 Agent 的大脑，采用 ReAct
 执行手册（单一意图，如收藏——在文章页观察到收藏按钮后使用）：
 ```json
 {{"action_type": "manual", "reasoning": "已在文章页，观察到收藏按钮，使用收藏手册执行", "manual_name": "zhihu/favorite", "manual_args": {{"desired_state": "favorite_active"}}}}
+```
+
+执行手册（发文+配图——推荐方式，传 image_prompt 让手册内部自动生成配图）：
+```json
+{{"action_type": "manual", "reasoning": "任务要求写文章并配图，传 image_prompt 让手册自动生图并上传", "manual_name": "zhihu/publish_article", "manual_args": {{"title": "AI改变桌面自动化", "body": "...正文...", "image_prompt": "科技感插画：AI在桌面上操作浏览器的场景，蓝紫色渐变风格"}}}}
 ```
 
 需要问用户：

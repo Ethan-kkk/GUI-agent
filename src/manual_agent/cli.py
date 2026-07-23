@@ -80,6 +80,7 @@ async def _run_task(args: argparse.Namespace) -> None:
         no_manual=args.no_manual,
         auto_apply_manuals=args.auto_apply_manuals,
         enable_desktop=args.desktop,
+        keep_open=args.keep_open,
     )
 
     agent = Agent(options)
@@ -135,7 +136,7 @@ async def _run_task(args: argparse.Namespace) -> None:
         print(f"{'='*60}")
     finally:
         if args.keep_open:
-            input("浏览器保持打开中，按 Enter 关闭...")
+            input("浏览器保持打开中，按 Enter 退出程序（浏览器窗口不会被关闭）...")
         await agent.close()
 
 

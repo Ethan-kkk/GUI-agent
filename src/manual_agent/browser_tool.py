@@ -483,6 +483,7 @@ class BrowserToolConfig:
     default_timeout_ms: int = 60000
     viewport: dict[str, int] | None = None
     goto_retries: int = 2
+    channel: str = "msedge"  # "chrome" = system Chrome; None = Playwright bundled Chromium
 
 
 class BrowserTool:
@@ -509,11 +510,38 @@ class BrowserTool:
         from playwright.async_api import async_playwright
 
         self._playwright = await async_playwright().start()
+
+        # Anti-detection: disable automation flags so the browser appears normal.
+        # BOSS直聘 and similar sites actively detect and block automated browsers.
+        anti_detect_args = [
+            "--disable-blink-features=AutomationControlled",
+            "--disable-features=AutomationControlled",
+            "--disable-field-trial-config",
+            "--no-sandbox",
+            "--disable-infobars",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-default-apps",
+            "--disable-sync",
+            "--disable-web-security",
+            "--disable-features=TranslateUI,BlinkGenPropertyTrees",
+            "--metrics-recording-only",
+            "--no-first-run",
+            "--password-store=basic",
+            "--use-mock-keychain",
+            "--disable-hang-monitor",
+            "--disable-prompt-on-repost",
+            "--disable-domain-reliability",
+            "--disable-client-side-phishing-detection",
+        ]
+
         launch_options = {
             "headless": self.config.headless,
             "slow_mo": self.config.slow_mo_ms,
-            "args": ["--disable-blink-features=AutomationControlled"],
+            "args": anti_detect_args,
         }
+        if self.config.channel:
+            launch_options["channel"] = self.config.channel
 
         if self.config.user_data_dir:
             user_data_dir = Path(self.config.user_data_dir)
@@ -536,6 +564,46 @@ class BrowserTool:
         else:
             self._browser = await self._playwright.chromium.launch(**launch_options)
             self.context = await self._browser.new_context(viewport=self.config.viewport)
+
+        # Inject anti-detection scripts BEFORE any page loads.
+        # These hide automation traces that sites like BOSS直聘 use to redirect to about:blank.
+        await self.context.add_init_script("""
+            // --- Override navigator.webdriver (most common detection) ---
+            Object.defineProperty(navigator, 'webdriver', {
+                get: () => undefined,
+            });
+
+            // --- Override chrome runtime for headless detection ---
+            window.chrome = {
+                runtime: {},
+                loadTimes: function() {},
+                csi: function() {},
+                app: {},
+            };
+
+            // --- Override permissions to avoid "automation" label ---
+            const originalQuery = window.navigator.permissions.query;
+            window.navigator.permissions.query = (parameters) => (
+                parameters.name === 'notifications' ?
+                Promise.resolve({ state: Notification.permission }) :
+                originalQuery(parameters)
+            );
+
+            // --- Override plugins to look like a normal browser ---
+            Object.defineProperty(navigator, 'plugins', {
+                get: () => [1, 2, 3, 4, 5],
+            });
+
+            // --- Override languages ---
+            Object.defineProperty(navigator, 'languages', {
+                get: () => ['zh-CN', 'zh', 'en'],
+            });
+
+            // --- Hide Playwright-specific properties ---
+            delete window.__playwright;
+            delete window.__pw_manual;
+            delete window.__PW_inspect;
+        """)
 
         self.context.set_default_timeout(self.config.default_timeout_ms)
         self.page = await self._pick_working_page()
@@ -562,7 +630,10 @@ class BrowserTool:
                 return p
         return pages[-1]
 
-    async def close(self) -> None:
+    async def close(self, *, keep_open: bool = False) -> None:
+        if keep_open:
+            self.logger.info("keep_open=True, 浏览器保持打开")
+            return
         self._cdp_session = None
         if self.context:
             await self.context.close()
@@ -1460,6 +1531,7 @@ class BrowserTool:
                 "tag": (e.get("tag") or "").lower(),
                 "text": (e.get("text") or "")[:80],
                 "role": e.get("role"),
+                "selector": e.get("selector"),
                 "aria_label": e.get("aria_label"),
                 "placeholder": e.get("placeholder"),
                 "class_hint": (e.get("class_hint") or "")[:80],
@@ -1490,6 +1562,7 @@ class BrowserTool:
                 "role": e.get("role"),
                 "aria_label": e.get("aria_label"),
                 "placeholder": e.get("placeholder"),
+                "selector": e.get("selector"),
                 "class_hint": (e.get("class_hint") or "")[:80],
                 "title": None,
                 "disabled": False,

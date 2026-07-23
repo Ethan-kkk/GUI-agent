@@ -1,5 +1,5 @@
 task_name: zhihu_publish_article
-description: 知乎写文章与发布 manual。默认 dry_run 只填写和检测发布入口，不点击最终发布。
+description: 知乎写文章与发布 manual。支持自动 AI 配图（传 image_prompt="插画描述" 即可，无需传 image_path）。默认 dry_run 只填写和检测发布入口，不点击最终发布。
 args_schema:
   title:
     type: string
@@ -10,6 +10,10 @@ args_schema:
   image_path:
     type: string
     required: false
+  image_prompt:
+    type: string
+    required: false
+    description: "AI 生图的提示词。如果 image_path 为空但 image_prompt 不为空，自动调用 generate_image 生成配图"
   explicit_publish:
     type: boolean
     required: false
@@ -53,6 +57,15 @@ selectors:
     - '[role="button"]:text-is("发布")'
     - button[aria-label="发布"]
 steps:
+- name: auto_generate_image
+  tool: generate_image
+  skip_if_missing_arg: image_prompt
+  args:
+    prompt: "{image_prompt}"
+    size: "1024x1024"
+  output_key: image_path
+  failure_handlers:
+  - screenshot
 - name: open_editor
   tool: browser_open_url
   args:

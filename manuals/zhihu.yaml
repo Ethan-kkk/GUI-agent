@@ -1,10 +1,10 @@
 task_name: zhihu_manual_index
-description: 知乎领域 manual 索引。可执行流程位于 manuals/zhihu/*.yaml，MCP 只通过 manual_run 调用这些流程。
+description: 知乎领域 manual 索引。可执行流程位于 manuals/zhihu/*.yaml，由 Planner 选中后经 ManualRunner 执行。
 manuals:
 - name: zhihu/search
   description: 打开知乎搜索页并抽取搜索结果。
 - name: zhihu/publish_article
-  description: 打开写文章页、填写标题正文、可选上传图片、检测或确认发布。
+  description: 打开写文章页、填写标题正文、可选上传/生成配图、检测或确认发布。
 - name: zhihu/favorite
   description: 在文章页收藏/取消收藏文章（幂等）。
 - name: zhihu/like
@@ -16,6 +16,6 @@ manuals:
 - name: zhihu/full_benchmark
   description: 组合发文和文章页动作的 benchmark 编排手册。
 notes:
-- 不在 MCP 公共面暴露 zhihu_* 工具。
+- 不在框架代码中硬编码 zhihu_* 专用工具；领域步骤只存在于 manuals/zhihu。
 - 不记录账号、密码、cookie、一次性文章正文或未经验证成功的 selector。
 - 真实发布、评论、点赞、收藏、赞同必须通过 explicit_publish、confirm_comment、confirm_social 显式确认。

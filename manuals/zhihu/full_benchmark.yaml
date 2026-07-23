@@ -1,5 +1,5 @@
 task_name: zhihu_full_benchmark
-description: 知乎 benchmark 编排 manual。它组合发文和文章页动作，验证 manual_run 能替代站点专用 MCP 工具。
+description: 知乎 benchmark 编排 manual。组合发文与文章页动作，验证 ManualRunner 能串联子手册完成一阶段闭环。
 args_schema:
   title:
     type: string
@@ -10,6 +10,9 @@ args_schema:
   target_url:
     type: string
     required: false
+  image_prompt:
+    type: string
+    required: false
   skip_publish:
     type: boolean
     required: false
@@ -18,12 +21,22 @@ defaults:
   body: 这是一篇由操作手册增强型 GUI Agent 自动填写的测试文章。它用于验证 manual 驱动执行、日志记录和安全 dry-run 机制。
   comment_text: 这是一条由操作手册增强型 GUI Agent 自动化流程生成的测试评论。
   image_path: ""
+  image_prompt: ""
   target_url: ""
   skip_publish: false
   explicit_publish: false
   confirm_comment: false
   confirm_social: false
 steps:
+- name: generate_cover_image
+  tool: generate_image
+  skip_if_missing_arg: image_prompt
+  args:
+    prompt: "{image_prompt}"
+    size: "1024x1024"
+  output_key: image_path
+  failure_handlers:
+  - screenshot
 - name: publish_article_manual
   tool: manual_run
   manual: zhihu/publish_article

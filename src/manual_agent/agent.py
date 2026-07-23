@@ -165,6 +165,7 @@ class AgentOptions:
     no_manual: bool = False  # if True, ignore all manuals (pure ReAct, for ablation)
     auto_apply_manuals: bool = False  # if True, auto-apply distilled manuals
     enable_desktop: bool = False  # if True, create DesktopTool for native Windows apps
+    keep_open: bool = False  # if True, don't close browser when task ends
 
 
 # ── Agent ────────────────────────────────────────────────────────────────────
@@ -236,7 +237,7 @@ class Agent:
         self.step_logger = StepLogger(self.options.logs_dir / "agent_steps.jsonl")
 
     async def close(self) -> None:
-        await self.browser.close()
+        await self.browser.close(keep_open=self.options.keep_open)
         if self.desktop is not None:
             try:
                 self.desktop.close()
@@ -460,13 +461,18 @@ class Agent:
             vision_result = await self._try_vision_fallback(task, ctx)
             if vision_result is not None:
                 success = vision_result.get("ok", False)
+                # Merge vision tokens into planner totals
+                v_tokens = vision_result.get("token_usage", {})
+                total_tokens = dict(self.planner.token_usage)
+                for k in ("prompt", "completion", "total"):
+                    total_tokens[k] = total_tokens.get(k, 0) + v_tokens.get(k, 0)
                 return AgentResult(
                     success=success,
                     rounds=ctx.round,
                     duration_seconds=time.time() - start_time,
                     results=[vision_result],
                     errors=ctx.errors,
-                    token_usage=dict(self.planner.token_usage),
+                    token_usage=total_tokens,
                     status="done" if success else "failed",
                     mode="fallback:vision",
                 )

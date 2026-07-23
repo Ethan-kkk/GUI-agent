@@ -148,6 +148,7 @@ class Executor:
                     "browser_fill_selector",
                     "browser_fill_text_ref",
                     "browser_press",
+                    "generate_image",
                 }
                 is_dry = getattr(options, "dry_run", False) if options else False
                 if is_dry and action.tool in SIDE_EFFECT_TOOLS:
@@ -476,6 +477,52 @@ class Executor:
                     message=hint,
                 )
             return ExecutionResult(status=StepStatus.OK)
+
+        elif tool_name == "generate_image":
+            from manual_agent.image_tool import get_image_tool
+
+            prompt = args.get("prompt", "")
+            if not prompt:
+                return ExecutionResult(
+                    status=StepStatus.FAILED,
+                    message="generate_image missing prompt",
+                )
+            size = args.get("size", "1024x1024")
+            quality = args.get("quality", "standard")
+            output_path = args.get("output_path")
+
+            is_dry = getattr(options, "dry_run", False) if options else False
+            if is_dry:
+                return ExecutionResult(
+                    status=StepStatus.OK,
+                    message=f"[dry_run] 跳过生成图片: {prompt[:80]}",
+                    metadata={"prompt": prompt, "size": size, "skipped": True},
+                )
+
+            tool = get_image_tool()
+            try:
+                import asyncio as _asyncio
+                result = await _asyncio.to_thread(
+                    tool.generate_image,
+                    str(prompt),
+                    size=str(size),
+                    quality=str(quality),
+                    output_path=str(output_path) if output_path else None,
+                )
+                if result.get("ok"):
+                    return ExecutionResult(
+                        status=StepStatus.OK,
+                        metadata={"image_path": result.get("path"), "prompt": prompt},
+                    )
+                return ExecutionResult(
+                    status=StepStatus.FAILED,
+                    message=result.get("error", "Image generation failed"),
+                )
+            except Exception as exc:
+                return ExecutionResult(
+                    status=StepStatus.FAILED,
+                    message=str(exc),
+                )
 
         else:
             return ExecutionResult(

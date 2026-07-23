@@ -489,6 +489,7 @@ class VisionTool:
 
         client = _get_ark_client()
         steps: list[dict] = []
+        token_usage: dict[str, int] = {"prompt": 0, "completion": 0, "total": 0}
 
         messages: list[dict] = [
             {"role": "system", "content": CUA_TASK_SP},
@@ -537,8 +538,21 @@ class VisionTool:
                 resp = client.chat.completions.create(
                     model=ARK_MODEL, messages=messages, max_tokens=2048)
             except Exception as exc:
-                return {"ok": False, "error": f"Step {i}: {exc}", "steps": steps}
+                return {"ok": False, "error": f"Step {i}: {exc}", "steps": steps,
+                        "token_usage": token_usage}
             elapsed = time.time() - t0
+
+            # Track token usage per call
+            try:
+                usage = getattr(resp, "usage", None)
+                if usage:
+                    p = getattr(usage, "prompt_tokens", 0) or 0
+                    c = getattr(usage, "completion_tokens", 0) or 0
+                    token_usage["prompt"] += p
+                    token_usage["completion"] += c
+                    token_usage["total"] += p + c
+            except Exception:
+                pass
 
             msg = resp.choices[0].message
             reasoning = getattr(msg, "reasoning_content", None) or ""
@@ -562,7 +576,8 @@ class VisionTool:
                               "elapsed_s": round(elapsed, 2)})
                 return {"ok": True, "steps": steps,
                         "done_reason": "Task complete (no tool call)",
-                        "final_message": content[:500]}
+                        "final_message": content[:500],
+                        "token_usage": token_usage}
 
             # ── Execute actions ──
             try:
@@ -572,11 +587,13 @@ class VisionTool:
                     steps.append(si)
             except _LoopAbortError as le:
                 return {"ok": False, "error": str(le), "steps": steps,
-                        "done_reason": "Dead loop detected"}
+                        "done_reason": "Dead loop detected",
+                        "token_usage": token_usage}
 
             time.sleep(0.5)  # 500ms post-action delay (matches UI-TARS-desktop)
 
-        return {"ok": False, "error": f"Max steps ({max_steps})", "steps": steps}
+        return {"ok": False, "error": f"Max steps ({max_steps})", "steps": steps,
+                "token_usage": token_usage}
 
     # ── Action execution ────────────────────────────────────────────────────
 
