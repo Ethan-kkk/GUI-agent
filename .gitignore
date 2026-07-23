@@ -21,7 +21,11 @@ condaenv.*.requirements.txt
 .env
 项目要求.txt
 
-# One-off WPS UIA probe scripts kept locally during exploration.
+# One-off experiment scripts kept locally
+experiments/test_*.py
+experiments/vlm_*.py
+experiments/wechat_*.py
+experiments/wps_*_benchmark.py
 experiments/wps_color_*.py
 experiments/wps_font_dialog_*.py
 experiments/wps_paragraph_dialog_*.py
