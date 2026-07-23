@@ -134,6 +134,38 @@ class DesktopTool:
         self._window = None
         self._hwnd = None
 
+    def kill_processes(self, names: list[str] | tuple[str, ...]) -> dict[str, Any]:
+        """Terminate named local processes, then clear any attached window state."""
+        killed: list[str] = []
+        errors: list[str] = []
+        for name in names:
+            proc = str(name).strip()
+            if not proc:
+                continue
+            try:
+                result = subprocess.run(
+                    ["taskkill", "/F", "/IM", proc, "/T"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                if result.returncode == 0:
+                    killed.append(proc)
+                else:
+                    msg = (result.stderr or result.stdout or "").strip()
+                    # taskkill returns non-zero when the process is absent; that is fine
+                    # for a preflight cleanup step.
+                    if "not found" in msg.lower() or "没有找到" in msg or "找不到" in msg:
+                        continue
+                    errors.append(f"{proc}: {msg}")
+            except Exception as exc:
+                errors.append(f"{proc}: {exc}")
+        self._process = None
+        self._window = None
+        self._hwnd = None
+        time.sleep(0.5)
+        return {"killed": killed, "errors": errors}
+
     def __enter__(self) -> DesktopTool:
         self.start()
         return self
@@ -592,6 +624,116 @@ class DesktopTool:
             parts.append(f"ControlType={control_type}")
         return self.click(",".join(parts), timeout_s=timeout_s)
 
+    def dismiss_dialogs(
+        self,
+        names: list[str] | tuple[str, ...] = ("关闭", "完成", "确定", "OK"),
+        *,
+        attempts: int = 3,
+        interval_s: float = 0.4,
+        press_esc: bool = True,
+        window_name_re: str | None = None,
+    ) -> dict[str, Any]:
+        """Dismiss transient dialogs by clicking safe button names or pressing Esc.
+
+        This is intentionally generic and caller-configured: app/domain manuals pass
+        the button names that are safe for that context.  It first searches under
+        the attached window, then visible top-level windows whose title matches
+        ``window_name_re``.  This covers modal popups that are not children of the
+        main UIA window.
+        """
+        import uiautomation as auto
+
+        clicked: list[dict[str, Any]] = []
+        errors: list[str] = []
+        pattern = re.compile(window_name_re) if window_name_re else None
+
+        def _click_control(ctrl: Any) -> dict[str, Any]:
+            name = str(getattr(ctrl, "Name", "") or "")
+            try:
+                ctrl.Click()
+                return {"name": name, "method": "Click"}
+            except Exception:
+                try:
+                    ctrl.GetInvokePattern().Invoke()
+                    return {"name": name, "method": "Invoke"}
+                except Exception as exc:
+                    raise RuntimeError(str(exc)) from exc
+
+        def _top_window_controls() -> list[Any]:
+            controls: list[Any] = []
+            current_hwnd = self._hwnd
+            for item in enum_top_windows():
+                title = str(item.get("name") or "")
+                handle = int(item.get("handle") or 0)
+                if pattern is not None and not pattern.search(title):
+                    continue
+                # Always include current WPS window; otherwise use caller pattern.
+                if pattern is None and current_hwnd is not None and handle != current_hwnd:
+                    continue
+                try:
+                    controls.append(auto.ControlFromHandle(handle))
+                except Exception as exc:
+                    errors.append(f"ControlFromHandle({handle}, {title!r}): {exc}")
+            return controls
+
+        roots: list[Any] = []
+        try:
+            roots.append(self._ensure_window())
+        except Exception as exc:
+            errors.append(f"attached_window: {exc}")
+
+        for _ in range(max(int(attempts), 1)):
+            roots.extend(_top_window_controls())
+            seen_roots: set[int] = set()
+            unique_roots: list[Any] = []
+            for root in roots:
+                try:
+                    rid = int(getattr(root, "NativeWindowHandle", 0) or id(root))
+                except Exception:
+                    rid = id(root)
+                if rid in seen_roots:
+                    continue
+                seen_roots.add(rid)
+                unique_roots.append(root)
+            roots = unique_roots
+
+            clicked_this_round = False
+            for button_name in names:
+                label = str(button_name).strip()
+                if not label:
+                    continue
+                # Fast path: attached window tree.
+                try:
+                    info = self.click_name(label, control_type="Button", timeout_s=0.2)
+                    clicked.append({"name": label, "scope": "attached", **info})
+                    clicked_this_round = True
+                    time.sleep(interval_s)
+                    continue
+                except Exception as exc:
+                    errors.append(f"attached:{label}: {exc}")
+
+                for root in roots:
+                    try:
+                        ctrl = self._walk_find_by_name(root, label, "Button")
+                        if ctrl is None:
+                            continue
+                        info = _click_control(ctrl)
+                        clicked.append({"name": label, "scope": "top_window", **info})
+                        clicked_this_round = True
+                        time.sleep(interval_s)
+                        break
+                    except Exception as exc:
+                        errors.append(f"top_window:{label}: {exc}")
+
+            if not clicked_this_round and press_esc:
+                try:
+                    auto.SendKeys("{Esc}", waitTime=0.05)
+                except Exception as exc:
+                    errors.append(f"esc: {exc}")
+            time.sleep(interval_s)
+
+        return {"clicked": clicked, "clicked_count": len(clicked), "errors": errors[-8:]}
+
     def focus_document(self) -> dict[str, Any]:
         """Focus the document surface so typing goes into the body.
 
@@ -648,6 +790,13 @@ class DesktopTool:
             "window_name": getattr(window, "Name", None),
         }
 
+    def focus_window_only(self) -> dict[str, Any]:
+        """Raise WPS window without clicking document (preserves text selection)."""
+        window = self._ensure_window()
+        self._focus_window(window)
+        time.sleep(0.08)
+        return {"focused": True, "window_name": getattr(window, "Name", None)}
+
     def type_text(
         self,
         text: str,
@@ -656,6 +805,7 @@ class DesktopTool:
         clear: bool = False,
         interval: float = 0.02,
         focus_document_first: bool = False,
+        prefer_clipboard: bool | None = None,
     ) -> dict[str, Any]:
         """Type into focused control, or click selector first then type."""
         import uiautomation as auto
@@ -679,8 +829,30 @@ class DesktopTool:
             time.sleep(0.05)
             auto.SendKeys("{Delete}")
             time.sleep(0.05)
-        auto.SendKeys(self._escape_send_keys(text), interval=interval, waitTime=0.01)
-        return {"text_length": len(text), "selector": selector, "cleared": clear}
+
+        text_str = str(text)
+        use_clipboard = prefer_clipboard
+        if use_clipboard is None:
+            use_clipboard = len(text_str) > 20 or any(ord(ch) > 127 for ch in text_str)
+
+        method = "sendkeys"
+        if use_clipboard:
+            try:
+                self._clipboard_set_text(text_str)
+                auto.SendKeys("{Ctrl}v", waitTime=0.05)
+                time.sleep(max(0.25, min(1.2, 0.01 * len(text_str))))
+                method = "clipboard"
+                return {
+                    "text_length": len(text_str),
+                    "selector": selector,
+                    "cleared": clear,
+                    "method": method,
+                }
+            except Exception as exc:
+                self.logger.debug("type_text clipboard failed; falling back to SendKeys: %s", exc)
+
+        auto.SendKeys(self._escape_send_keys(text_str), interval=interval, waitTime=0.01)
+        return {"text_length": len(text_str), "selector": selector, "cleared": clear, "method": method}
 
     def press(self, keys: str, *, wait_s: float = 0.05) -> dict[str, Any]:
         """Send key combination. Accepts 'Ctrl+S', 'Enter', 'Alt+F' etc."""
@@ -727,18 +899,33 @@ class DesktopTool:
         paragraph: int = 1,
         *,
         focus_document_first: bool = True,
+        dismiss_first: bool = False,
     ) -> dict[str, Any]:
-        """Move caret to the start of 1-based paragraph via Ctrl+Down (next paragraph)."""
+        """Move caret to the start of 1-based paragraph via Ctrl+Down.
+
+        dismiss_first: if True, Esc before navigate (clears selection — avoid when selecting).
+        """
         n = max(int(paragraph), 1)
         if focus_document_first:
             self.focus_document()
-        self.press("Ctrl+Home", wait_s=0.08)
-        time.sleep(0.05)
+        time.sleep(0.08)
+        if dismiss_first:
+            for _ in range(2):
+                try:
+                    self.press("Esc", wait_s=0.06)
+                except Exception:
+                    pass
+            time.sleep(0.1)
+            if focus_document_first:
+                self.focus_document()
+        self.press("Ctrl+Home", wait_s=0.1)
+        time.sleep(0.12)
         for _ in range(n - 1):
-            self.press("Ctrl+Down", wait_s=0.03)
-        self.press("Home", wait_s=0.05)
-        time.sleep(0.05)
-        return {"paragraph": n, "method": "ctrl_home_ctrldown_home"}
+            self.press("Ctrl+Down", wait_s=0.06)
+            time.sleep(0.1)
+        self.press("Home", wait_s=0.06)
+        time.sleep(0.1)
+        return {"paragraph": n, "method": "ctrl_home_ctrldown_home", "dismiss_first": dismiss_first}
 
     def select_paragraph(
         self,
@@ -747,9 +934,13 @@ class DesktopTool:
         focus_document_first: bool = True,
     ) -> dict[str, Any]:
         """Select a whole paragraph via Ctrl+Down + Ctrl+Shift+Down (paragraph-level)."""
-        nav = self.go_paragraph(paragraph, focus_document_first=focus_document_first)
-        self.press("Ctrl+Shift+Down", wait_s=0.08)
-        time.sleep(0.05)
+        nav = self.go_paragraph(
+            paragraph,
+            focus_document_first=focus_document_first,
+            dismiss_first=False,
+        )
+        self.press("Ctrl+Shift+Down", wait_s=0.1)
+        time.sleep(0.2)
         return {**nav, "selected": "paragraph", "keys": "Ctrl+Shift+Down"}
 
     def select_all(self, *, focus_document_first: bool = True) -> dict[str, Any]:
@@ -1338,6 +1529,12 @@ class DesktopTool:
                 "right": "{Right}",
                 "home": "{Home}",
                 "end": "{End}",
+                "pagedown": "{PageDown}",
+                "page_down": "{PageDown}",
+                "pgdn": "{PageDown}",
+                "pageup": "{PageUp}",
+                "page_up": "{PageUp}",
+                "pgup": "{PageUp}",
                 "f12": "{F12}",
             }
             if re.fullmatch(r"[Ff]\d{1,2}", token):
@@ -1381,10 +1578,49 @@ class DesktopTool:
         return "".join(out)
 
     def screenshot(self, path: str | Path | None = None) -> Path:
-        """Capture active window (or full screen fallback) to PNG."""
+        """Capture active window (or full screen fallback) to PNG.
+
+        Order matters for Qt / DWM apps (WeChat Weixin):
+        1. PrintWindow(PW_RENDERFULLCONTENT) — force-render, not stale client DC
+        2. Screen-region ImageGrab of window rect — works if window is visible
+        3. UIA CaptureToImage / BitBlt fallbacks
+        """
         out = Path(path) if path else self.config.screenshot_dir / f"desktop_{int(time.time())}.png"
         out.parent.mkdir(parents=True, exist_ok=True)
         window = self._window
+        hwnd = 0
+        if window is not None:
+            try:
+                hwnd = int(getattr(window, "NativeWindowHandle", 0) or 0)
+            except Exception:
+                hwnd = 0
+        if not hwnd and self._hwnd:
+            hwnd = int(self._hwnd)
+
+        # 1) Screen crop first when the window is visible.
+        # Qt/Weixin PrintWindow/BitBlt often returns a frozen client buffer that
+        # does not reflect the live search panel; screen pixels are trustworthy.
+        if hwnd:
+            try:
+                import win32gui
+
+                if win32gui.IsWindowVisible(int(hwnd)) and not win32gui.IsIconic(int(hwnd)):
+                    captured = self._capture_screen_region(hwnd, out)
+                    if captured is not None:
+                        return captured
+            except Exception as exc:
+                self.logger.warning("ImageGrab capture failed: %s", exc)
+
+        # 2) PrintWindow with full content (hidden / off-screen fallback)
+        if hwnd:
+            try:
+                captured = self._capture_print_window(hwnd, out)
+                if captured is not None:
+                    return captured
+            except Exception as exc:
+                self.logger.warning("PrintWindow capture failed: %s", exc)
+
+        # 3) UIA CaptureToImage
         try:
             if window is not None and hasattr(window, "CaptureToImage"):
                 try:
@@ -1396,22 +1632,21 @@ class DesktopTool:
                     if bitmap is not None:
                         if hasattr(bitmap, "Save"):
                             bitmap.Save(str(out))
-                        return out
+                        if out.is_file() and out.stat().st_size > 0:
+                            return out
         except Exception as exc:
             self.logger.warning("Window CaptureToImage failed: %s", exc)
+
+        # 4) Classic BitBlt (often stale on Qt; last resort)
         try:
             import win32con
             import win32gui
             import win32ui
 
-            hwnd = 0
-            if window is not None:
-                hwnd = int(getattr(window, "NativeWindowHandle", 0) or 0)
-            if not hwnd:
-                hwnd = win32gui.GetDesktopWindow()
-            left, top, right, bottom = win32gui.GetWindowRect(hwnd)
-            w, h = right - left, bottom - top
-            hwnd_dc = win32gui.GetWindowDC(hwnd)
+            use_hwnd = hwnd or win32gui.GetDesktopWindow()
+            left, top, right, bottom = win32gui.GetWindowRect(use_hwnd)
+            w, h = max(right - left, 1), max(bottom - top, 1)
+            hwnd_dc = win32gui.GetWindowDC(use_hwnd)
             mfc_dc = win32ui.CreateDCFromHandle(hwnd_dc)
             save_dc = mfc_dc.CreateCompatibleDC()
             bitmap = win32ui.CreateBitmap()
@@ -1422,10 +1657,68 @@ class DesktopTool:
             win32gui.DeleteObject(bitmap.GetHandle())
             save_dc.DeleteDC()
             mfc_dc.DeleteDC()
-            win32gui.ReleaseDC(hwnd, hwnd_dc)
+            win32gui.ReleaseDC(use_hwnd, hwnd_dc)
             return out
         except Exception as exc:
             raise RuntimeError(f"screenshot failed: {exc}") from exc
+
+    @staticmethod
+    def _capture_print_window(hwnd: int, out: Path) -> Path | None:
+        """Render window via PrintWindow(PW_RENDERFULLCONTENT=2)."""
+        import ctypes
+
+        import win32gui
+        import win32ui
+
+        left, top, right, bottom = win32gui.GetWindowRect(int(hwnd))
+        w, h = right - left, bottom - top
+        if w <= 1 or h <= 1:
+            return None
+
+        hwnd_dc = win32gui.GetWindowDC(int(hwnd))
+        mfc_dc = win32ui.CreateDCFromHandle(hwnd_dc)
+        save_dc = mfc_dc.CreateCompatibleDC()
+        bitmap = win32ui.CreateBitmap()
+        bitmap.CreateCompatibleBitmap(mfc_dc, w, h)
+        save_dc.SelectObject(bitmap)
+
+        # PW_RENDERFULLCONTENT = 2 (Windows 8.1+)
+        PW_RENDERFULLCONTENT = 2
+        result = ctypes.windll.user32.PrintWindow(int(hwnd), save_dc.GetSafeHdc(), PW_RENDERFULLCONTENT)
+        if not result:
+            result = ctypes.windll.user32.PrintWindow(int(hwnd), save_dc.GetSafeHdc(), 0)
+
+        ok = False
+        try:
+            if result:
+                bitmap.SaveBitmapFile(save_dc, str(out))
+                ok = out.is_file() and out.stat().st_size > 0
+        finally:
+            win32gui.DeleteObject(bitmap.GetHandle())
+            save_dc.DeleteDC()
+            mfc_dc.DeleteDC()
+            win32gui.ReleaseDC(int(hwnd), hwnd_dc)
+
+        return out if ok else None
+
+    @staticmethod
+    def _capture_screen_region(hwnd: int, out: Path) -> Path | None:
+        """Grab the on-screen pixels covered by the window rect."""
+        import win32gui
+        from PIL import ImageGrab
+
+        left, top, right, bottom = win32gui.GetWindowRect(int(hwnd))
+        if right - left <= 1 or bottom - top <= 1:
+            return None
+        # ImageGrab uses physical pixels; on some DPI setups may need all_screens
+        try:
+            img = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True)
+        except TypeError:
+            img = ImageGrab.grab(bbox=(left, top, right, bottom))
+        img.save(str(out))
+        if out.is_file() and out.stat().st_size > 0:
+            return out
+        return None
 
     def list_top_windows(self, name_re: str | None = None) -> list[dict[str, Any]]:
         """List top-level windows (win32 enum — safe, non-hanging)."""

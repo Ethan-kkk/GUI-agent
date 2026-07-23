@@ -1,0 +1,26 @@
+task_name: wps_set_double_line_spacing
+description: 双倍行距（段落对话框 行距(N) → 2 倍行距）。
+platform: desktop
+args_schema:
+  paragraph:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+defaults:
+  paragraph: 1
+  select: paragraph
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: double_spacing
+    tool: desktop_set_paragraph
+    args:
+      line_spacing: double
+      paragraph: "{paragraph}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

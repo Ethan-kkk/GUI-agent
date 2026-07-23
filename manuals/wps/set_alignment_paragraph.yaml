@@ -1,0 +1,31 @@
+task_name: wps_set_alignment_paragraph
+description: 段落对话框设置对齐（对齐方式(G) → ListItem）。与 ribbon Ctrl+E 等效但走段落框。
+platform: desktop
+args_schema:
+  alignment:
+    type: string
+    required: true
+    description: left | center | right | justify | distributed
+  paragraph:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+defaults:
+  alignment: center
+  paragraph: 1
+  select: paragraph
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: set_alignment
+    tool: desktop_set_paragraph
+    args:
+      alignment: "{alignment}"
+      paragraph: "{paragraph}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

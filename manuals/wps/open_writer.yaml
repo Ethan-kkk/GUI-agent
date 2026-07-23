@@ -26,10 +26,10 @@ steps:
     args:
       app: wps_writer
       exe: "{exe}"
-      attach_existing: true
+      attach_existing: "{attach_existing}"
       prefer_writer: true
       exclude_pdf: true
-      ensure_document: true
+      ensure_document: "{ensure_document}"
     success_conditions:
       - window_name_matches: "WPS|文字|docx|文稿|文档"
     failure_handlers:

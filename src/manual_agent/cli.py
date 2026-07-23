@@ -107,6 +107,17 @@ async def _run_task(args: argparse.Namespace) -> None:
             print(f"Token: {result.token_usage.get('total', 0)}")
         if result.selectors_used:
             print(f"使用的选择器: {', '.join(result.selectors_used[:10])}")
+        if result.mode.startswith("capability:") and result.results:
+            data = (result.results[0] or {}).get("data") or {}
+            docx_path = data.get("docx_path")
+            pdf_path = data.get("pdf_path")
+            result_path = data.get("result_path")
+            if docx_path:
+                print(f"DOCX: {docx_path}")
+            if pdf_path:
+                print(f"PDF: {pdf_path}")
+            if result_path:
+                print(f"结果JSON: {result_path}")
         if result.candidates_created:
             print(f"\n沉淀了 {len(result.candidates_created)} 个手册候选：")
             for c in result.candidates_created:

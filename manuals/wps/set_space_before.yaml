@@ -1,0 +1,31 @@
+task_name: wps_set_space_before
+description: 段前间距（磅，段落对话框 Sp_BeforePargraph）。
+platform: desktop
+args_schema:
+  space_before:
+    type: string
+    required: true
+  paragraph:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+defaults:
+  space_before: "0"
+  paragraph: 1
+  select: paragraph
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: space_before
+    tool: desktop_set_paragraph
+    args:
+      space_before: "{space_before}"
+      space_unit: 磅
+      paragraph: "{paragraph}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

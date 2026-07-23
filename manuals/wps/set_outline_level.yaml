@@ -1,0 +1,31 @@
+task_name: wps_set_outline_level
+description: 大纲级别（段落对话框 大纲级别(O)，0=正文文本，1-9=级）。
+platform: desktop
+args_schema:
+  outline_level:
+    type: string
+    required: true
+    description: "0 | body | 1 | 2 | … | 9"
+  paragraph:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+defaults:
+  outline_level: "1"
+  paragraph: 1
+  select: paragraph
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: outline
+    tool: desktop_set_paragraph
+    args:
+      outline_level: "{outline_level}"
+      paragraph: "{paragraph}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

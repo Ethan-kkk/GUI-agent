@@ -152,6 +152,44 @@ OOXML 解析 `format_matrix.docx` 确认：`bold_runs=2, italic_runs=1, underlin
 
 ---
 
+### 字体对话框内下拉（2026-07-12，**可产品化**，非颜色）
+
+探针：`python experiments/wps_font_dialog_lists_probe.py` → `logs/wps_font_dialog_lists_probe/report.json`
+
+均在 **`Name=字体` / `KxWpsFontDlg`** 同一棵 UIA 树内；展开后有 **`ListItem` 具名**（与独立色板 `WPS` 窗不同）。
+
+| 控件 | Selector 要点 | ListItem 示例 |
+|------|----------------|---------------|
+| 中文字体 | `Name=中文字体(T),ControlType=ComboBox` | 黑体、宋体、微软雅黑 |
+| 西文字体 | `Name=西文字体(X),ControlType=ComboBox` | Times New Roman |
+| 字形 | `Name=FontStyleList` / `字形(L)` | 常规、加粗、倾斜、加粗 倾斜 |
+| 字号（磅+中文档） | `Name=FontSizeList` / `FontSize` | 12、小四、初号 |
+| 着重号 | `Name=着重号&,ControlType=ComboBox` | (无)、.、、 |
+| 效果 | `CheckBox` Name | 删除线(K)、上标(P)、下标(B)、隐藏文字(H)… |
+
+**字体颜色 / 更多颜色 / RGB**：不产品化（独立 Qt 窗，见上文）。
+
+实现：`wps_app.set_wps_font_dialog_combo` + `set_wps_font_style` / …（见手册表）。
+
+### 段落对话框（2026-07-12，**可产品化**）
+
+打开：`Alt+O` → `P`（或 `Ctrl+Shift+M` 探针），`wait_for_name("段落")`。  
+探针：`python experiments/wps_paragraph_dialog_lists_probe.py`  
+历史：`logs/wps_color_para_probe/para_dialog_named.json`
+
+| 控件 | ListItem / 行为 | 手册 |
+|------|-----------------|------|
+| 行距(N) | 单倍行距、1.5 倍行距、2 倍行距、固定值、多倍行距 | `set_line_spacing.yaml`、`set_double_line_spacing.yaml` |
+| 特殊格式(S) | 首行缩进、悬挂缩进 | `set_first_line_indent.yaml`、`set_hanging_indent.yaml` |
+| 对齐方式(G) | 左/居中/右/两端/分散对齐 | `set_alignment_paragraph.yaml`（ribbon 另有 `set_alignment.yaml`） |
+| 段前/段后 + 数值 Edit | 未单独产品化 | — |
+| 缩进 Tab「缩进(I)」 | 未探本轮 | — |
+| 文档网格 CheckBox | 未做 | — |
+
+实现：`set_wps_paragraph`（`alignment` / `line_spacing` / `first_line_indent` / `special_format`）。
+
+---
+
 ## 操作手册颗粒度（对齐项目设计）
 
 **一个手册 = 一个用户意图**（§4.2 颗粒度定义）。
@@ -169,8 +207,19 @@ OOXML 解析 `format_matrix.docx` 确认：`bold_runs=2, italic_runs=1, underlin
 | `wps/set_indent.yaml` | 增减缩进 | `desktop_apply_format` |
 | `wps/set_font_size.yaml` | **绝对字号（磅）** | `desktop_set_font_size` → `set_wps_font_size` |
 | `wps/set_font_name.yaml` | **中文字体名** | `desktop_set_font_name` → `set_wps_font_name` |
-| `wps/set_line_spacing.yaml` | **行距** | `desktop_set_paragraph` → `set_wps_paragraph` |
-| `wps/set_first_line_indent.yaml` | **首行缩进** | `desktop_set_paragraph` → `set_wps_paragraph` |
+| `wps/set_font_style.yaml` | **字形** | `desktop_set_font_style` |
+| `wps/set_chinese_font_size.yaml` | **中文字号档** | `desktop_set_chinese_font_size` |
+| `wps/set_western_font_name.yaml` | **西文字体** | `desktop_set_western_font_name` |
+| `wps/set_emphasis_mark.yaml` | **着重号** | `desktop_set_emphasis_mark` |
+| `wps/set_font_effect.yaml` | **效果复选框** | `desktop_set_font_effect` |
+| `wps/apply_bold_dialog.yaml` | 加粗（对话框字形） | `desktop_set_font_style` |
+| `wps/apply_italic_dialog.yaml` | 倾斜（对话框） | `desktop_set_font_style` |
+| `wps/apply_strikethrough.yaml` | 删除线 | `desktop_set_font_effect` |
+| `wps/set_line_spacing.yaml` | **行距** | `desktop_set_paragraph` |
+| `wps/set_double_line_spacing.yaml` | **2 倍行距** | `desktop_set_paragraph` |
+| `wps/set_first_line_indent.yaml` | **首行缩进** | `desktop_set_paragraph` |
+| `wps/set_hanging_indent.yaml` | **悬挂缩进** | `desktop_set_paragraph` |
+| `wps/set_alignment_paragraph.yaml` | **对齐（段落框）** | `desktop_set_paragraph` |
 | `wps/format_styles.yaml` | 组合意图（标题粗+列表） | `manual_run` 嵌套上面 |
 
 编排型 benchmark（`stage2_benchmark`）**不在 manuals/**，已在 `experiments/wps_stage2_run.py`。

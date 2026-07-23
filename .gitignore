@@ -9,14 +9,20 @@ __pycache__/
 .venv/
 env/
 venv/
-logs/*.log
-logs/*.jsonl
-logs/*.json
-logs/artifacts/*
-logs/screenshots/*
-!logs/artifacts/.gitkeep
-!logs/screenshots/.gitkeep
+logs/
+!logs/.gitkeep
+!logs/wps_uia_findings.md
+artifacts/
+.claude/tmp*
+.claude/*_HEAD.py
+.claude/plans/
 condaenv.*.requirements.txt
 .vscode/
 .env
 项目要求.txt
+
+# One-off WPS UIA probe scripts kept locally during exploration.
+experiments/wps_color_*.py
+experiments/wps_font_dialog_*.py
+experiments/wps_paragraph_dialog_*.py
+experiments/wps_dismiss_dialogs.py

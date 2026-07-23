@@ -130,14 +130,14 @@ class Executor:
         atype = action.action_type
         try:
             if atype == "observe":
-                if self.browser is None:
-                    return {"status": "ok", "snapshot": None, "message": "No browser available (desktop-only mode)"}
-                await self.browser.start()
-                snap = await self.browser.observe(
-                    max_text_chars=OBSERVE_MAX_TEXT_CHARS,
-                    max_elements=OBSERVE_MAX_ELEMENTS,
-                )
-                return {"status": "ok", "snapshot": snap}
+                if self.browser is not None:
+                    await self.browser.start()
+                    snap = await self.browser.observe(
+                        max_text_chars=OBSERVE_MAX_TEXT_CHARS,
+                        max_elements=OBSERVE_MAX_ELEMENTS,
+                    )
+                    return {"status": "ok", "snapshot": snap}
+                return {"status": "ok", "snapshot": None, "message": "No browser available for observe"}
 
             if atype == "tool":
                 # In dry_run mode, skip tools that have side effects
@@ -351,6 +351,7 @@ class Executor:
         if str(tool_name).startswith("desktop_"):
             return await self._execute_desktop_tool(tool_name, args)
 
+        # Browser tools — lazily start browser on first use
         if self.browser is None:
             return ExecutionResult(
                 status=StepStatus.FAILED,
@@ -628,6 +629,87 @@ class Executor:
                     timeout_s=timeout_s,
                     prefer_chinese=bool(args.get("prefer_chinese", True)),
                 )
+            if tool_name == "desktop_set_font_style":
+                from manual_agent.wps_app import set_wps_font_style
+                style = args.get("style")
+                if style is None or str(style).strip() == "":
+                    raise ValueError("desktop_set_font_style requires style")
+                line, paragraph = args.get("line"), args.get("paragraph")
+                return set_wps_font_style(
+                    desktop,
+                    style,
+                    line=int(line) if line is not None else None,
+                    paragraph=int(paragraph) if paragraph is not None else None,
+                    select=str(args.get("select") or "line"),
+                    focus_document_first=bool(args.get("focus_document_first", True)),
+                    timeout_s=timeout_s,
+                )
+            if tool_name == "desktop_set_chinese_font_size":
+                from manual_agent.wps_app import set_wps_chinese_font_size
+                sn = args.get("size_name") or args.get("size")
+                if sn is None or str(sn).strip() == "":
+                    raise ValueError("desktop_set_chinese_font_size requires size_name")
+                line, paragraph = args.get("line"), args.get("paragraph")
+                return set_wps_chinese_font_size(
+                    desktop,
+                    sn,
+                    line=int(line) if line is not None else None,
+                    paragraph=int(paragraph) if paragraph is not None else None,
+                    select=str(args.get("select") or "line"),
+                    focus_document_first=bool(args.get("focus_document_first", True)),
+                    timeout_s=timeout_s,
+                )
+            if tool_name == "desktop_set_western_font_name":
+                from manual_agent.wps_app import set_wps_western_font_name
+                font = args.get("font") or args.get("font_name")
+                if font is None or str(font).strip() == "":
+                    raise ValueError("desktop_set_western_font_name requires font")
+                line, paragraph = args.get("line"), args.get("paragraph")
+                return set_wps_western_font_name(
+                    desktop,
+                    font,
+                    line=int(line) if line is not None else None,
+                    paragraph=int(paragraph) if paragraph is not None else None,
+                    select=str(args.get("select") or "line"),
+                    focus_document_first=bool(args.get("focus_document_first", True)),
+                    timeout_s=timeout_s,
+                )
+            if tool_name == "desktop_set_emphasis_mark":
+                from manual_agent.wps_app import set_wps_emphasis_mark
+                mark = args.get("mark")
+                if mark is None or str(mark).strip() == "":
+                    raise ValueError("desktop_set_emphasis_mark requires mark")
+                line, paragraph = args.get("line"), args.get("paragraph")
+                return set_wps_emphasis_mark(
+                    desktop,
+                    mark,
+                    line=int(line) if line is not None else None,
+                    paragraph=int(paragraph) if paragraph is not None else None,
+                    select=str(args.get("select") or "line"),
+                    focus_document_first=bool(args.get("focus_document_first", True)),
+                    timeout_s=timeout_s,
+                )
+            if tool_name == "desktop_set_font_effect":
+                from manual_agent.wps_app import set_wps_font_effect
+                effect = args.get("effect")
+                if effect is None or str(effect).strip() == "":
+                    raise ValueError("desktop_set_font_effect requires effect")
+                en = args.get("enabled", True)
+                if isinstance(en, str):
+                    enabled = en.strip().lower() in ("1", "true", "yes", "on")
+                else:
+                    enabled = bool(en)
+                line, paragraph = args.get("line"), args.get("paragraph")
+                return set_wps_font_effect(
+                    desktop,
+                    effect,
+                    enabled=enabled,
+                    line=int(line) if line is not None else None,
+                    paragraph=int(paragraph) if paragraph is not None else None,
+                    select=str(args.get("select") or "line"),
+                    focus_document_first=bool(args.get("focus_document_first", True)),
+                    timeout_s=timeout_s,
+                )
             if tool_name == "desktop_set_paragraph":
                 from manual_agent.wps_app import set_wps_paragraph
                 line_spacing = args.get("line_spacing") or args.get("spacing")
@@ -640,14 +722,28 @@ class Executor:
                     indent_flag = str(first).strip().lower() in (
                         "1", "true", "yes", "on", "首行", "首行缩进",
                     )
-                if (line_spacing is None or str(line_spacing).strip() == "") and indent_flag is None:
-                    raise ValueError("desktop_set_paragraph requires line_spacing and/or first_line_indent")
+                alignment = args.get("alignment")
+                special_format = args.get("special_format") or args.get("specialFormat")
+                outline = args.get("outline_level") or args.get("outlineLevel")
+                sb = args.get("space_before") or args.get("spaceBefore")
+                sa = args.get("space_after") or args.get("spaceAfter")
+                il = args.get("indent_left") or args.get("indentLeft")
+                ir = args.get("indent_right") or args.get("indentRight")
                 line = args.get("line")
                 paragraph = args.get("paragraph")
                 return set_wps_paragraph(
                     desktop,
                     line_spacing=str(line_spacing) if line_spacing not in (None, "") else None,
                     first_line_indent=indent_flag,
+                    special_format=str(special_format) if special_format not in (None, "") else None,
+                    alignment=str(alignment) if alignment not in (None, "") else None,
+                    outline_level=outline,
+                    space_before=sb,
+                    space_after=sa,
+                    indent_left=il,
+                    indent_right=ir,
+                    indent_unit=args.get("indent_unit") or args.get("indentUnit"),
+                    space_unit=args.get("space_unit") or args.get("spaceUnit"),
                     line=int(line) if line is not None else None,
                     paragraph=int(paragraph) if paragraph is not None else None,
                     select=str(args.get("select") or ("paragraph" if paragraph else "paragraph")),
@@ -662,7 +758,7 @@ class Executor:
         except Exception as exc:
             return ExecutionResult(status=StepStatus.FAILED, message=str(exc))
 
-    # ── helpers ──────────────────────────────────────────────────────────
+    # ── helpers ──# ── helpers ──────────────────────────────────────────────────────────
 
     async def _take_failure_screenshot(self, step_name: str) -> Path | None:
         try:

@@ -1,0 +1,34 @@
+task_name: wps_set_emphasis_mark
+description: 着重号。经 Ctrl+D → 着重号& Combo → (无) / . / 、
+platform: desktop
+args_schema:
+  mark:
+    type: string
+    required: true
+    description: '"(无)" | "." | "、" 或 none/dot'
+  line:
+    type: integer
+    required: false
+  paragraph:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+defaults:
+  line: 1
+  select: line
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: set_emphasis
+    tool: desktop_set_emphasis_mark
+    args:
+      mark: "{mark}"
+      line: "{line}"
+      paragraph: "{paragraph}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

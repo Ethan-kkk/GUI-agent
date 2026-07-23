@@ -346,14 +346,6 @@ def new_wps_blank_document(
         try:
             dt.press("Ctrl+N")
             time.sleep(0.8)
-            try:
-                dt.attach_window(
-                    name_re=name_re,
-                    timeout_s=2.0,
-                    _score_fn=wps_window_score,
-                )
-            except Exception:
-                pass
         except Exception as exc:
             dt.logger.debug("Ctrl+N in document mode failed: %s", exc)
         focus = dt.focus_document()
@@ -381,14 +373,115 @@ def new_wps_blank_document(
 
 # ── Font dialog (absolute size) ──────────────────────────────────────────────
 
-# Proven on WPS 12 CN (2026-07-11): Ctrl+D → Name=FontSize Edit → 确定
+# Proven on WPS 12 CN (2026-07-11): Ctrl+D → FontSizeList / FontSize → 确定.
+# Keep selectors specific: a broad "Name=FontSize" Control search can hang in the
+# Qt dialog tree before the value is ever filled.
 WPS_FONT_SIZE_SELECTORS: tuple[str, ...] = (
-    "Name=FontSize",
-    "AutomationId=FontSize",
+    "Name=FontSizeList,ControlType=ComboBox",
     "Name=字号(S),ControlType=ComboBox",
+    "Name=FontSize,ControlType=Edit",
+    "AutomationId=FontSize,ControlType=Edit",
     "Name=字号(Z),ControlType=ComboBox",
     "Name=字号,ControlType=ComboBox",
 )
+
+def _find_child_edit(ctrl, *, names: tuple[str, ...] = ()):
+    """Best-effort direct child Edit lookup for Qt ComboBox controls."""
+    try:
+        for name in names:
+            edit = ctrl.EditControl(Name=name, searchDepth=4)
+            if edit is not None and edit.Exists(0, 0):
+                return edit
+    except Exception:
+        pass
+    try:
+        edit = ctrl.EditControl(searchDepth=4)
+        if edit is not None and edit.Exists(0, 0):
+            return edit
+    except Exception:
+        pass
+    return None
+
+
+def _fill_combo_or_edit_text(dt, ctrl, value: str, *, selector: str | None, timeout_s: float) -> dict[str, Any]:
+    """Fill a WPS Qt ComboBox/Edit and explicitly commit typed text.
+
+    WPS KDSelect accepts clipboard text in its inner Edit, but a plain paste is
+    not always committed until focus/Enter changes. This helper targets the
+    inner edit directly, then presses Enter so numeric font sizes like 18 do not
+    leave the dialog sitting on the old Chinese size (e.g. 五号).
+    """
+    import time
+    import uiautomation as auto
+
+    edit = _find_child_edit(ctrl, names=("FontSize",))
+    target = edit or ctrl
+    try:
+        target.Click()
+    except Exception:
+        try:
+            target.SetFocus()
+        except Exception:
+            pass
+    time.sleep(0.1)
+
+    steps: list[str] = []
+    filled_via = None
+    current = None
+
+    try:
+        target.GetValuePattern().SetValue(value)
+        time.sleep(0.1)
+        current = target.GetValuePattern().Value
+        filled_via = "value_pattern_inner_edit" if edit is not None else "value_pattern_control"
+        steps.append(filled_via)
+    except Exception as exc:
+        steps.append(f"value_pattern_err:{exc}")
+
+    if current is None or value not in str(current):
+        try:
+            dt._clipboard_set_text(value)
+            auto.SendKeys("{Ctrl}a")
+            time.sleep(0.04)
+            auto.SendKeys("{Delete}")
+            time.sleep(0.04)
+            auto.SendKeys("{Ctrl}v")
+            time.sleep(0.12)
+            filled_via = "clipboard_inner_edit" if edit is not None else "clipboard_control"
+            steps.append(filled_via)
+        except Exception as exc:
+            steps.append(f"clipboard_err:{exc}")
+            auto.SendKeys("{Ctrl}a")
+            time.sleep(0.04)
+            auto.SendKeys("{Delete}")
+            time.sleep(0.04)
+            auto.SendKeys(dt._escape_send_keys(value), interval=0.02, waitTime=0.01)
+            time.sleep(0.12)
+            filled_via = "sendkeys_inner_edit" if edit is not None else "sendkeys_control"
+            steps.append(filled_via)
+
+        try:
+            current = target.GetValuePattern().Value
+        except Exception:
+            current = None
+
+    # Commit the typed value inside the combo before clicking dialog OK.
+    try:
+        auto.SendKeys("{Tab}")
+        steps.append("tab_commit")
+        time.sleep(0.15)
+    except Exception as exc:
+        steps.append(f"tab_commit_err:{exc}")
+
+    return {
+        "text": value,
+        "selector": selector,
+        "target": "inner_edit" if edit is not None else "control",
+        "filled_via": filled_via,
+        "current_value": current,
+        "steps": steps,
+    }
+
 
 WPS_FONT_DIALOG_OK_NAMES: tuple[str, ...] = ("确定", "OK", "Ok")
 
@@ -415,23 +508,13 @@ def set_wps_font_size(
         raise ValueError("set_wps_font_size requires a non-empty size")
 
     mode = (select or "line").strip().lower()
-    selection: dict[str, Any]
-    if mode == "all":
-        selection = dt.select_all(focus_document_first=focus_document_first)
-    elif mode == "paragraph":
-        selection = dt.select_paragraph(
-            1 if paragraph is None else int(paragraph),
-            focus_document_first=focus_document_first,
-        )
-    elif mode == "none":
-        if focus_document_first:
-            dt.focus_document()
-        selection = {"selected": "none"}
-    else:
-        selection = dt.select_line(
-            1 if line is None else int(line),
-            focus_document_first=focus_document_first,
-        )
+    selection = _select_range(
+        dt,
+        line=line,
+        paragraph=paragraph,
+        select=mode,
+        focus_document_first=focus_document_first,
+    )
 
     dt.press("Ctrl+D")
     time.sleep(0.7)
@@ -463,31 +546,62 @@ def set_wps_font_size(
             f"(tried {WPS_FONT_SIZE_SELECTORS}); last={last_err}"
         )
 
-    fill = dt.fill_control_text(
-        size_str,
-        control=size_ctrl,
-        selector=size_how,
-        timeout_s=timeout_s,
-    )
-
-    ok_info: dict[str, Any] | None = None
-    for name in WPS_FONT_DIALOG_OK_NAMES:
+    # Numeric point sizes (18/30/10.5...) are free text in FontSize. Do NOT
+    # expand the dropdown first: the WPS list often only exposes visible items
+    # up to 14, and a failed ListItem search leaves focus in the popup so the
+    # text stays at the old Chinese size (e.g. 五号).
+    def _is_numeric_size(value: str) -> bool:
         try:
-            ok_info = dt.click_name(name, control_type="Button", timeout_s=2.0)
-            ok_info = {"ok": True, "name": name, **ok_info}
-            break
+            float(value)
+            return True
         except Exception:
-            continue
-    if ok_info is None:
+            return False
+
+    list_pick: dict[str, Any] | None = None
+    fill: dict[str, Any] | None = None
+    if _is_numeric_size(size_str):
+        fill = _fill_combo_or_edit_text(
+            dt,
+            size_ctrl,
+            size_str,
+            selector=size_how,
+            timeout_s=timeout_s,
+        )
+    else:
         try:
-            dt.press("Enter")
-            ok_info = {"ok": True, "name": None, "method": "Enter"}
+            size_ctrl.Click()
+            time.sleep(0.2)
+            list_pick = _wps_pick_list_item(dt, size_str, timeout_s=min(1.5, timeout_s))
         except Exception as exc:
-            try:
-                dt.press("Esc")
-            except Exception:
-                pass
-            raise RuntimeError(f"Could not confirm font dialog: {exc}") from exc
+            list_pick = {"error": str(exc)}
+        if not list_pick.get("method"):
+            fill = _fill_combo_or_edit_text(
+                dt,
+                size_ctrl,
+                size_str,
+                selector=size_how,
+                timeout_s=timeout_s,
+            )
+
+    applied = _combo_fill_succeeded(fill, size_str) or _list_pick_succeeded(list_pick)
+    if not applied:
+        try:
+            dt.press("Esc")
+        except Exception:
+            pass
+        raise RuntimeError(
+            f"Could not apply font size {size_str!r} in WPS font dialog combo {size_how}; "
+            f"fill={fill}; list_pick={list_pick}"
+        )
+
+    try:
+        ok_info = _wps_confirm_font_dialog(dt, timeout_s=2.0)
+    except Exception as exc:
+        try:
+            dt.press("Esc")
+        except Exception:
+            pass
+        raise RuntimeError(f"Could not confirm font dialog: {exc}") from exc
 
     time.sleep(0.35)
     # Dismiss if dialog still open
@@ -503,8 +617,10 @@ def set_wps_font_size(
         "dialog_open": dialog_open,
         "size_control": size_how,
         "fill": fill,
+        "list_pick": list_pick,
+        "applied": applied,
         "ok": ok_info,
-        "method": "ctrl_d_font_dialog",
+        "method": "ctrl_d_font_dialog_size",
     }
 
 
@@ -630,6 +746,17 @@ def set_wps_font_name(
                 timeout_s=timeout_s,
             )
 
+    applied = _combo_fill_succeeded(fill, font_str) or _list_pick_succeeded(list_pick)
+    if not applied:
+        try:
+            dt.press("Esc")
+        except Exception:
+            pass
+        raise RuntimeError(
+            f"Could not apply font name {font_str!r} in WPS font dialog combo {font_how}; "
+            f"fill={fill}; list_pick={list_pick}"
+        )
+
     ok_info: dict[str, Any] | None = None
     for name in WPS_FONT_DIALOG_OK_NAMES:
         try:
@@ -663,8 +790,337 @@ def set_wps_font_name(
         "font_control": font_how,
         "fill": fill,
         "list_pick": list_pick,
+        "applied": applied,
         "ok": ok_info,
         "method": "ctrl_d_font_dialog",
+    }
+
+
+def _wps_confirm_font_dialog(dt, timeout_s: float = 2.0) -> dict[str, Any]:
+    ok_info: dict[str, Any] | None = None
+    for name in WPS_FONT_DIALOG_OK_NAMES:
+        try:
+            raw = dt.click_name(name, control_type="Button", timeout_s=timeout_s)
+            ok_info = {"ok": True, "name": name, **raw}
+            break
+        except Exception:
+            continue
+    if ok_info is None:
+        dt.press("Enter")
+        ok_info = {"ok": True, "name": None, "method": "Enter"}
+    import time
+    time.sleep(0.35)
+    try:
+        dt.press("Esc")
+        time.sleep(0.1)
+    except Exception:
+        pass
+    return ok_info
+
+
+def _wps_pick_list_item(dt, item_name: str, *, timeout_s: float = 1.5) -> dict[str, Any]:
+    import time
+    sel = f"Name={item_name},ControlType=ListItem"
+    item = dt.find_control(sel, timeout_s=timeout_s)
+    try:
+        item.GetSelectionItemPattern().Select()
+        return {"method": "SelectionItem", "name": item_name}
+    except Exception:
+        item.Click()
+        time.sleep(0.12)
+        return {"method": "Click", "name": item_name}
+
+
+def _combo_fill_succeeded(fill: dict[str, Any] | None, expected: str) -> bool:
+    if not fill or fill.get("error") or not fill.get("filled_via"):
+        return False
+    current = fill.get("current_value")
+    if current is not None and expected not in str(current):
+        return False
+    return True
+
+
+def _list_pick_succeeded(list_pick: dict[str, Any] | None) -> bool:
+    return bool(list_pick and list_pick.get("method") and not list_pick.get("error"))
+
+
+def set_wps_font_dialog_combo(
+    dt,
+    *,
+    combo_selectors: tuple[str, ...],
+    value: str,
+    line: int | None = None,
+    paragraph: int | None = None,
+    select: str = "line",
+    focus_document_first: bool = True,
+    timeout_s: float = 5.0,
+    pick_list_item: bool = True,
+) -> dict[str, Any]:
+    """Ctrl+D → open combo → fill or ListItem pick → 确定. Same tree as font/size/name."""
+    import time
+
+    val = str(value).strip()
+    if not val:
+        raise ValueError("set_wps_font_dialog_combo requires non-empty value")
+
+    selection = _select_range(
+        dt,
+        line=line,
+        paragraph=paragraph,
+        select=select,
+        focus_document_first=focus_document_first,
+    )
+    dt.press("Ctrl+D")
+    time.sleep(0.7)
+    dt.wait_for_name("字体", timeout_s=timeout_s)
+
+    combo = None
+    how = None
+    last_err: Exception | None = None
+    for sel in combo_selectors:
+        try:
+            combo = dt.find_control(sel, timeout_s=min(1.5, timeout_s))
+            how = sel
+            break
+        except Exception as exc:
+            last_err = exc
+    if combo is None:
+        dt.press("Esc")
+        raise RuntimeError(f"Combo not found {combo_selectors}; last={last_err}")
+
+    try:
+        combo.Click()
+        time.sleep(0.25)
+    except Exception:
+        pass
+
+    fill: dict[str, Any] | None = None
+    list_pick: dict[str, Any] | None = None
+    try:
+        fill = dt.fill_control_text(val, control=combo, selector=how, timeout_s=timeout_s)
+    except Exception as exc:
+        fill = {"error": str(exc)}
+
+    if pick_list_item:
+        try:
+            list_pick = _wps_pick_list_item(dt, val, timeout_s=min(1.5, timeout_s))
+        except Exception as exc:
+            list_pick = {"error": str(exc)}
+
+    applied = _combo_fill_succeeded(fill, val) or _list_pick_succeeded(list_pick)
+    if not applied:
+        try:
+            dt.press("Esc")
+        except Exception:
+            pass
+        raise RuntimeError(
+            f"Could not apply {val!r} in WPS font dialog combo {how}; "
+            f"fill={fill}; list_pick={list_pick}"
+        )
+
+    ok_info = _wps_confirm_font_dialog(dt, timeout_s=2.0)
+    return {
+        "value": val,
+        "selection": selection,
+        "combo_control": how,
+        "fill": fill,
+        "list_pick": list_pick,
+        "applied": applied,
+        "ok": ok_info,
+        "method": "ctrl_d_font_dialog_combo",
+    }
+
+
+WPS_FONT_STYLE_SELECTORS: tuple[str, ...] = (
+    "Name=FontStyleList,ControlType=ComboBox",
+    "Name=字形(L),ControlType=ComboBox",
+    "Name=字形(Y),ControlType=ComboBox",
+    "Name=FontStyle",
+)
+
+WPS_FONT_STYLE_ALIASES: dict[str, str] = {
+    "regular": "常规",
+    "normal": "常规",
+    "bold": "加粗",
+    "italic": "倾斜",
+    "oblique": "倾斜",
+    "bold_italic": "加粗 倾斜",
+    "bolditalic": "加粗 倾斜",
+}
+
+
+def set_wps_font_style(
+    dt,
+    style: str,
+    *,
+    line: int | None = None,
+    paragraph: int | None = None,
+    select: str = "line",
+    focus_document_first: bool = True,
+    timeout_s: float = 5.0,
+) -> dict[str, Any]:
+    key = str(style).strip().lower().replace(" ", "_")
+    val = WPS_FONT_STYLE_ALIASES.get(key, str(style).strip())
+    return set_wps_font_dialog_combo(
+        dt,
+        combo_selectors=WPS_FONT_STYLE_SELECTORS,
+        value=val,
+        line=line,
+        paragraph=paragraph,
+        select=select,
+        focus_document_first=focus_document_first,
+        timeout_s=timeout_s,
+    )
+
+
+WPS_CHINESE_SIZE_SELECTORS: tuple[str, ...] = (
+    "Name=FontSizeList,ControlType=ComboBox",
+    "Name=字号(Z),ControlType=ComboBox",
+    "Name=字号(S),ControlType=ComboBox",
+    "Name=FontSize",
+)
+
+
+def set_wps_chinese_font_size(
+    dt,
+    size_name: str,
+    *,
+    line: int | None = None,
+    paragraph: int | None = None,
+    select: str = "line",
+    focus_document_first: bool = True,
+    timeout_s: float = 5.0,
+) -> dict[str, Any]:
+    """Chinese catalog size (初号/小四/二号…) via ListItem in font dialog."""
+    return set_wps_font_dialog_combo(
+        dt,
+        combo_selectors=WPS_CHINESE_SIZE_SELECTORS,
+        value=str(size_name).strip(),
+        line=line,
+        paragraph=paragraph,
+        select=select,
+        focus_document_first=focus_document_first,
+        timeout_s=timeout_s,
+    )
+
+
+WPS_WESTERN_FONT_SELECTORS: tuple[str, ...] = (
+    "Name=西文字体(X),ControlType=ComboBox",
+    "Name=西文字体(X)",
+)
+
+
+def set_wps_western_font_name(
+    dt,
+    font: str,
+    *,
+    line: int | None = None,
+    paragraph: int | None = None,
+    select: str = "line",
+    focus_document_first: bool = True,
+    timeout_s: float = 5.0,
+) -> dict[str, Any]:
+    return set_wps_font_dialog_combo(
+        dt,
+        combo_selectors=WPS_WESTERN_FONT_SELECTORS,
+        value=str(font).strip(),
+        line=line,
+        paragraph=paragraph,
+        select=select,
+        focus_document_first=focus_document_first,
+        timeout_s=timeout_s,
+    )
+
+
+WPS_EMPHASIS_SELECTORS: tuple[str, ...] = (
+    "Name=着重号&,ControlType=ComboBox",
+    "Name=着重号&,ControlType=Group",
+)
+
+
+def set_wps_emphasis_mark(
+    dt,
+    mark: str,
+    *,
+    line: int | None = None,
+    paragraph: int | None = None,
+    select: str = "line",
+    focus_document_first: bool = True,
+    timeout_s: float = 5.0,
+) -> dict[str, Any]:
+    aliases = {"none": "(无)", "dot": ".", "顿号": "、"}
+    val = aliases.get(str(mark).strip().lower(), str(mark).strip())
+    return set_wps_font_dialog_combo(
+        dt,
+        combo_selectors=WPS_EMPHASIS_SELECTORS,
+        value=val,
+        line=line,
+        paragraph=paragraph,
+        select=select,
+        focus_document_first=focus_document_first,
+        timeout_s=timeout_s,
+    )
+
+
+WPS_FONT_EFFECT_CHECKBOXES: dict[str, str] = {
+    "strikethrough": "删除线(K)",
+    "strike": "删除线(K)",
+    "double_strikethrough": "双删除线(G)",
+    "superscript": "上标(P)",
+    "subscript": "下标(B)",
+    "all_caps": "全部大写字母(A)",
+    "small_caps": "小型大写字母(M)",
+    "hidden": "隐藏文字(H)",
+}
+
+
+def set_wps_font_effect(
+    dt,
+    effect: str,
+    *,
+    enabled: bool = True,
+    line: int | None = None,
+    paragraph: int | None = None,
+    select: str = "line",
+    focus_document_first: bool = True,
+    timeout_s: float = 5.0,
+) -> dict[str, Any]:
+    """Toggle a font dialog checkbox under 效果."""
+    import time
+
+    key = str(effect).strip().lower().replace(" ", "_")
+    cb_name = WPS_FONT_EFFECT_CHECKBOXES.get(key)
+    if not cb_name:
+        raise ValueError(f"Unknown font effect {effect!r}; known={list(WPS_FONT_EFFECT_CHECKBOXES)}")
+
+    selection = _select_range(
+        dt,
+        line=line,
+        paragraph=paragraph,
+        select=select,
+        focus_document_first=focus_document_first,
+    )
+    dt.press("Ctrl+D")
+    time.sleep(0.7)
+    dt.wait_for_name("字体", timeout_s=timeout_s)
+    cb = dt.find_control(f"Name={cb_name},ControlType=CheckBox", timeout_s=timeout_s)
+    try:
+        toggle = cb.GetTogglePattern()
+        current = toggle.CurrentToggleState
+        want_on = 1 if enabled else 0
+        if current != want_on:
+            toggle.Toggle()
+    except Exception:
+        cb.Click()
+    time.sleep(0.15)
+    ok_info = _wps_confirm_font_dialog(dt)
+    return {
+        "effect": key,
+        "checkbox": cb_name,
+        "enabled": enabled,
+        "selection": selection,
+        "ok": ok_info,
+        "method": "ctrl_d_font_dialog_checkbox",
     }
 
 
@@ -672,6 +1128,7 @@ def set_wps_font_name(
 # 行距 ListItem "1.5 倍行距" → OOXML w:spacing w:line=360 w:lineRule=auto
 # 特殊格式 "首行缩进" → OOXML w:ind w:firstLine / firstLineChars
 WPS_PARAGRAPH_OPEN_SEQUENCES: tuple[tuple[tuple[str, float], ...], ...] = (
+    (("Alt+O", 0.35), ("P", 0.6)),
     (("Alt+O", 0.35), ("P", 0.6)),
     (("Ctrl+Shift+M", 0.7),),
 )
@@ -713,46 +1170,78 @@ def _select_range(
         if focus_document_first:
             dt.focus_document()
         return {"selected": "none"}
-    return dt.select_paragraph(
-        1 if paragraph is None else int(paragraph),
+    if mode == "paragraph":
+        return dt.select_paragraph(
+            1 if paragraph is None else int(paragraph),
+            focus_document_first=focus_document_first,
+        )
+    raise ValueError(f"Unknown select mode {select!r}; use line|paragraph|all|none")
+
+
+def _reselect_paragraph_before_dialog(
+    dt,
+    *,
+    line: int | None,
+    paragraph: int | None,
+    select: str,
+    focus_document_first: bool,
+) -> dict[str, Any]:
+    """Select the target immediately before opening the paragraph dialog."""
+    import time
+
+    sel = _select_range(
+        dt,
+        line=line,
+        paragraph=paragraph,
+        select=select,
         focus_document_first=focus_document_first,
     )
+    time.sleep(0.45)
+    return sel
 
 
-def _open_wps_paragraph_dialog(dt, *, timeout_s: float = 5.0) -> dict[str, Any]:
+def _open_wps_paragraph_dialog(dt, *, timeout_s: float = 5.0, retry_select=None) -> dict[str, Any]:
+    """Open 段落 dialog while preserving the active selection between retries."""
     import time
 
     last_err: Exception | None = None
-    for seq in WPS_PARAGRAPH_OPEN_SEQUENCES:
-        try:
-            dt.press("Esc")
-            time.sleep(0.1)
-        except Exception:
-            pass
-        if True:
+    for index, seq in enumerate(WPS_PARAGRAPH_OPEN_SEQUENCES):
+        if index > 0:
             try:
-                dt.focus_document()
+                dt.press("Esc")
+                time.sleep(0.15)
             except Exception:
                 pass
+            if retry_select is not None:
+                retry_select()
+        time.sleep(0.05)
         for keys, pause in seq:
             dt.press(keys)
             time.sleep(pause)
-        for name in ("段落", "行距", "行距(N)", "缩进和间距(I)"):
-            try:
-                dt.wait_for_name(name, timeout_s=min(1.8, timeout_s))
-                return {"opened": True, "method": seq, "seen": name}
-            except Exception as exc:
-                last_err = exc
-                continue
+        deadline = time.time() + min(1.8, timeout_s)
+        while time.time() < deadline:
+            root = _find_wps_paragraph_dialog_root(dt)
+            if root is not None:
+                try:
+                    seen = (root.Name or "").strip() or "KxWpsParagraphDlg"
+                except Exception:
+                    seen = "KxWpsParagraphDlg"
+                return {"opened": True, "method": seq, "seen": seen, "attempt": index + 1}
+            time.sleep(0.1)
+    try:
+        dt.press("Esc")
+    except Exception:
+        pass
     raise RuntimeError(f"WPS paragraph dialog did not open; last={last_err}")
 
 
-def _click_list_item_names(dt, names: tuple[str, ...] | list[str], *, timeout_s: float = 1.5) -> dict[str, Any]:
+def _click_list_item_names(dt, names: tuple[str, ...] | list[str], *, timeout_s: float = 1.5, strict: bool = False) -> dict[str, Any]:
     last_err: Exception | None = None
+    control_types: tuple[str | None, ...] = ("ListItem", "MenuItem") if strict else ("ListItem", "MenuItem", None)
     for name in names:
         if not name:
             continue
-        for ctype in ("ListItem", "MenuItem", None):
+        for ctype in control_types:
             try:
                 if ctype:
                     info = dt.click_name(str(name), control_type=ctype, timeout_s=timeout_s)
@@ -776,28 +1265,235 @@ def _click_list_item_names(dt, names: tuple[str, ...] | list[str], *, timeout_s:
     raise RuntimeError(f"List item not found among {names}; last={last_err}")
 
 
+WPS_ALIGNMENT_ALIASES: dict[str, tuple[str, ...]] = {
+    "left": ("左对齐",),
+    "center": ("居中对齐",),
+    "centre": ("居中对齐",),
+    "right": ("右对齐",),
+    "justify": ("两端对齐",),
+    "distributed": ("分散对齐",),
+    "both": ("两端对齐",),
+}
+
+WPS_PARAGRAPH_ALIGNMENT_SELECTORS: tuple[str, ...] = (
+    "Name=对齐方式(G),ControlType=ComboBox",
+    "Name=对齐方式(G)",
+)
+
+WPS_PARAGRAPH_SPECIAL_SELECTORS: tuple[str, ...] = (
+    "Name=特殊格式(S),ControlType=ComboBox",
+    "Name=特殊格式(S)",
+)
+
+WPS_OUTLINE_LEVEL_SELECTORS: tuple[str, ...] = (
+    "Name=大纲级别(O),ControlType=ComboBox",
+    "Name=大纲级别(O)",
+)
+
+# KDDoubleSpinBox under KDUnitCtrl (probe: Sp_BeforePargraph typo in WPS UIA Name)
+WPS_PARA_SPINNER_NAMES: dict[str, str] = {
+    "space_before": "Sp_BeforePargraph",
+    "space_after": "Sp_AfterPargraph",
+    "indent_left": "Sp_BeforeText",
+    "indent_right": "Sp_AfterText",
+}
+
+
+def _wps_outline_list_name(level: str | int) -> str:
+    s = str(level).strip().lower()
+    if s in ("0", "body", "正文", "正文文本", "normal"):
+        return "正文文本"
+    n = int(float(s))
+    if n < 1 or n > 9:
+        raise ValueError(f"outline_level must be 0-9 or body, got {level!r}")
+    return f"{n} 级"
+
+
+def _find_wps_paragraph_dialog_root(dt) -> Any | None:
+    """Return the actual WPS paragraph dialog root, if it is present."""
+    window = dt._ensure_window()
+
+    def walk(ctrl: Any, depth: int = 0) -> Any | None:
+        if depth > 12:
+            return None
+        try:
+            name = (ctrl.Name or "").strip() if ctrl.Name else ""
+            cls = str(getattr(ctrl, "ClassName", "") or "")
+            ctype = str(getattr(ctrl, "ControlTypeName", "") or "")
+        except Exception:
+            return None
+        if cls == "KxWpsParagraphDlg" or (name == "段落" and "Window" in ctype):
+            return ctrl
+        try:
+            for ch in ctrl.GetChildren() or []:
+                hit = walk(ch, depth + 1)
+                if hit is not None:
+                    return hit
+        except Exception:
+            pass
+        return None
+
+    return walk(window)
+
+
+def _wps_paragraph_dialog_root(dt) -> Any:
+    """Prefer KxWpsParagraphDlg subtree and fail if the paragraph dialog is absent."""
+    root = _find_wps_paragraph_dialog_root(dt)
+    if root is None:
+        raise RuntimeError("WPS paragraph dialog root not found")
+    return root
+
+
+def _wps_find_spinner_by_name(dt, uia_name: str) -> Any:
+    """Find KDDoubleSpinBox under paragraph dialog (Name may be on Group or Spinner)."""
+    root = _wps_paragraph_dialog_root(dt)
+
+    def walk(ctrl: Any, depth: int = 0) -> Any | None:
+        if depth > 28:
+            return None
+        try:
+            name = (ctrl.Name or "").strip() if ctrl.Name else ""
+            cls = str(getattr(ctrl, "ClassName", "") or "")
+            ctype = str(ctrl.ControlTypeName or "")
+        except Exception:
+            return None
+        if name == uia_name and (
+            "Spinner" in ctype or "KDDoubleSpinBox" in cls or "KDUnitCtrl" in cls
+        ):
+            if "KDDoubleSpinBox" in cls or "Spinner" in ctype:
+                return ctrl
+            if "KDUnitCtrl" in cls:
+                for ch in ctrl.GetChildren() or []:
+                    try:
+                        ccls = str(getattr(ch, "ClassName", "") or "")
+                        cty = str(ch.ControlTypeName or "")
+                        if "KDDoubleSpinBox" in ccls or "Spinner" in cty:
+                            return ch
+                    except Exception:
+                        continue
+        try:
+            for ch in ctrl.GetChildren() or []:
+                hit = walk(ch, depth + 1)
+                if hit is not None:
+                    return hit
+        except Exception:
+            pass
+        return None
+
+    hit = walk(root)
+    if hit is None:
+        raise RuntimeError(f"Paragraph spinner {uia_name!r} not found in dialog tree")
+    return hit
+
+
+def _wps_fill_unit_spinner(
+    dt,
+    uia_name: str,
+    value: str | int | float,
+    *,
+    unit: str | None = None,
+    timeout_s: float = 2.0,
+) -> dict[str, Any]:
+    """Fill kd::expand::KDDoubleSpinBox (段前/段后/文本之前/之后)."""
+    import time
+
+    val_str = str(value).strip()
+    spin = _wps_find_spinner_by_name(dt, uia_name)
+    how = f"walk:{uia_name}"
+    fill = dt.fill_control_text(val_str, control=spin, selector=how, timeout_s=timeout_s)
+    # Default unit is already 磅 for 段前/段后; skip unit dropdown (can hang UIA).
+    unit_info = None
+    if unit and unit not in ("磅", "pt", "point"):
+        try:
+            grp = dt.find_control(f"Name={uia_name},ControlType=Group", timeout_s=1.0)
+            for ch in grp.GetChildren() or []:
+                try:
+                    cls = str(getattr(ch, "ClassName", "") or "")
+                    if "KDUnitButton" in cls or "Button" in str(ch.ControlTypeName or ""):
+                        ch.Click()
+                        time.sleep(0.2)
+                        break
+                except Exception:
+                    continue
+            unit_info = _click_list_item_names(dt, (unit,), timeout_s=0.9, strict=True)
+            fill = dt.fill_control_text(val_str, control=spin, selector=how, timeout_s=timeout_s)
+        except Exception as exc:
+            raise RuntimeError(f"Could not select requested unit {unit!r}: {exc}") from exc
+    return {"name": uia_name, "fill": fill, "unit": unit_info}
+
+
+def _wps_paragraph_combo_pick(
+    dt,
+    combo_selectors: tuple[str, ...],
+    list_names: tuple[str, ...] | list[str],
+    *,
+    timeout_s: float = 1.5,
+) -> dict[str, Any]:
+    import time
+
+    combo = None
+    how = None
+    for sel in combo_selectors:
+        try:
+            combo = dt.find_control(sel, timeout_s=min(1.5, timeout_s))
+            how = sel
+            break
+        except Exception:
+            continue
+    if combo is None:
+        raise RuntimeError(f"Paragraph combo not found among selectors: {combo_selectors}")
+    try:
+        combo.Click()
+        time.sleep(0.25)
+    except Exception:
+        pass
+    return {
+        "combo": how,
+        "pick": _click_list_item_names(dt, list_names, timeout_s=1.2, strict=True),
+    }
+
+
 def set_wps_paragraph(
     dt,
     *,
     line_spacing: str | None = None,
     first_line_indent: bool | None = None,
+    special_format: str | None = None,
+    alignment: str | None = None,
+    outline_level: str | int | None = None,
+    space_before: str | int | float | None = None,
+    space_after: str | int | float | None = None,
+    indent_left: str | int | float | None = None,
+    indent_right: str | int | float | None = None,
+    indent_unit: str | None = None,
+    space_unit: str | None = None,
     line: int | None = None,
     paragraph: int | None = None,
     select: str = "paragraph",
     focus_document_first: bool = True,
     timeout_s: float = 5.0,
 ) -> dict[str, Any]:
-    """Set paragraph attributes via the WPS paragraph dialog (Alt+O, P).
-
-    line_spacing: alias (1.5 / single / double) or exact ListItem name (e.g. '1.5 倍行距')
-    first_line_indent: True → 特殊格式=首行缩进; False → leave unchanged (no '无' force yet)
-    """
+    """Set paragraph attributes via the WPS paragraph dialog (Alt+O, P)."""
     import time
 
-    if line_spacing is None and first_line_indent is None:
-        raise ValueError("set_wps_paragraph requires line_spacing and/or first_line_indent")
+    if (
+        line_spacing is None
+        and first_line_indent is None
+        and special_format is None
+        and alignment is None
+        and outline_level is None
+        and space_before is None
+        and space_after is None
+        and indent_left is None
+        and indent_right is None
+    ):
+        raise ValueError(
+            "set_wps_paragraph requires at least one of: line_spacing, alignment, "
+            "first_line_indent, special_format, outline_level, space_before, "
+            "space_after, indent_left, indent_right"
+        )
 
-    selection = _select_range(
+    selection = _reselect_paragraph_before_dialog(
         dt,
         line=line,
         paragraph=paragraph,
@@ -805,8 +1501,84 @@ def set_wps_paragraph(
         focus_document_first=focus_document_first,
     )
 
-    open_info = _open_wps_paragraph_dialog(dt, timeout_s=timeout_s)
-    time.sleep(0.25)
+    def _retry_selection() -> None:
+        nonlocal selection
+        selection = _reselect_paragraph_before_dialog(
+            dt,
+            line=line,
+            paragraph=paragraph,
+            select=select,
+            focus_document_first=focus_document_first,
+        )
+
+    try:
+        dt.focus_window_only()
+    except Exception:
+        pass
+    time.sleep(0.12)
+    open_info = _open_wps_paragraph_dialog(dt, timeout_s=timeout_s, retry_select=_retry_selection)
+    time.sleep(0.3)
+
+    alignment_info: dict[str, Any] | None = None
+    if alignment is not None and str(alignment).strip() != "":
+        key = str(alignment).strip().lower()
+        names = WPS_ALIGNMENT_ALIASES.get(key, (str(alignment).strip(),))
+        alignment_info = _wps_paragraph_combo_pick(
+            dt, WPS_PARAGRAPH_ALIGNMENT_SELECTORS, names, timeout_s=timeout_s
+        )
+        time.sleep(0.2)
+
+    outline_info: dict[str, Any] | None = None
+    if outline_level is not None and str(outline_level).strip() != "":
+        ol_name = _wps_outline_list_name(outline_level)
+        outline_info = _wps_paragraph_combo_pick(
+            dt, WPS_OUTLINE_LEVEL_SELECTORS, (ol_name,), timeout_s=timeout_s
+        )
+        time.sleep(0.2)
+
+    space_before_info = None
+    if space_before is not None and str(space_before).strip() != "":
+        space_before_info = _wps_fill_unit_spinner(
+            dt,
+            WPS_PARA_SPINNER_NAMES["space_before"],
+            space_before,
+            unit=space_unit or "磅",
+            timeout_s=timeout_s,
+        )
+        time.sleep(0.15)
+
+    space_after_info = None
+    if space_after is not None and str(space_after).strip() != "":
+        space_after_info = _wps_fill_unit_spinner(
+            dt,
+            WPS_PARA_SPINNER_NAMES["space_after"],
+            space_after,
+            unit=space_unit or "磅",
+            timeout_s=timeout_s,
+        )
+        time.sleep(0.15)
+
+    indent_left_info = None
+    if indent_left is not None and str(indent_left).strip() != "":
+        indent_left_info = _wps_fill_unit_spinner(
+            dt,
+            WPS_PARA_SPINNER_NAMES["indent_left"],
+            indent_left,
+            unit=indent_unit or "字符",
+            timeout_s=timeout_s,
+        )
+        time.sleep(0.15)
+
+    indent_right_info = None
+    if indent_right is not None and str(indent_right).strip() != "":
+        indent_right_info = _wps_fill_unit_spinner(
+            dt,
+            WPS_PARA_SPINNER_NAMES["indent_right"],
+            indent_right,
+            unit=indent_unit or "字符",
+            timeout_s=timeout_s,
+        )
+        time.sleep(0.15)
 
     spacing_info: dict[str, Any] | None = None
     if line_spacing is not None and str(line_spacing).strip() != "":
@@ -857,39 +1629,28 @@ def set_wps_paragraph(
         spacing_info = {
             "combo": combo_how,
             "candidates": candidates,
-            "pick": _click_list_item_names(dt, candidates, timeout_s=1.2),
+            "pick": _click_list_item_names(dt, candidates, timeout_s=1.2, strict=True),
         }
         time.sleep(0.2)
 
     indent_info: dict[str, Any] | None = None
+    special_pick: tuple[str, ...] | None = None
     if first_line_indent is True:
-        special_how = None
-        for sel in (
-            "Name=特殊格式(S),ControlType=ComboBox",
-            "Name=特殊格式(S)",
-            "Name=特殊,ControlType=ComboBox",
-        ):
-            try:
-                ctrl = dt.find_control(sel, timeout_s=min(1.5, timeout_s))
-                special_how = sel
-                try:
-                    ctrl.Click()
-                except Exception:
-                    pass
-                time.sleep(0.25)
-                break
-            except Exception:
-                continue
-        if special_how is None:
-            try:
-                dt.click_name("特殊格式(S)", control_type="ComboBox", timeout_s=1.5)
-                time.sleep(0.25)
-                special_how = "click_name:特殊格式(S)"
-            except Exception as exc:
-                raise RuntimeError(f"特殊格式 ComboBox not found: {exc}") from exc
+        special_pick = ("首行缩进",)
+    elif first_line_indent is False:
+        special_pick = ("(无)", "无")
+    elif special_format is not None and str(special_format).strip() != "":
+        sf = str(special_format).strip().lower()
+        if sf in ("hanging", "悬挂", "悬挂缩进"):
+            special_pick = ("悬挂缩进",)
+        else:
+            special_pick = (str(special_format).strip(),)
+    if special_pick:
         indent_info = {
-            "special_combo": special_how,
-            "pick": _click_list_item_names(dt, ("首行缩进",), timeout_s=1.2),
+            "special_combo": WPS_PARAGRAPH_SPECIAL_SELECTORS[0],
+            **_wps_paragraph_combo_pick(
+                dt, WPS_PARAGRAPH_SPECIAL_SELECTORS, special_pick, timeout_s=timeout_s
+            ),
         }
         time.sleep(0.2)
 
@@ -921,10 +1682,24 @@ def set_wps_paragraph(
 
     return {
         "selection": selection,
+        "pre_dialog_selection": selection,
         "open": open_info,
+        "alignment": alignment,
+        "alignment_info": alignment_info,
+        "outline_level": outline_level,
+        "outline_info": outline_info,
+        "space_before": space_before,
+        "space_before_info": space_before_info,
+        "space_after": space_after,
+        "space_after_info": space_after_info,
+        "indent_left": indent_left,
+        "indent_left_info": indent_left_info,
+        "indent_right": indent_right,
+        "indent_right_info": indent_right_info,
         "line_spacing": line_spacing,
         "spacing": spacing_info,
         "first_line_indent": first_line_indent,
+        "special_format": special_format,
         "indent": indent_info,
         "ok": ok_info,
         "method": "alt_o_p_paragraph_dialog",

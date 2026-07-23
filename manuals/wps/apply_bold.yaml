@@ -6,8 +6,16 @@ args_schema:
     type: integer
     required: false
     description: 1-based 段落号
+  line:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+    description: line | paragraph (default paragraph)
 defaults:
   paragraph: 1
+  select: paragraph
 selectors: {}
 human_checkpoints:
   enabled: false
@@ -17,7 +25,8 @@ steps:
     args:
       action: bold
       paragraph: "{paragraph}"
-      select: paragraph
+      line: "{line}"
+      select: "{select}"
 fallback:
   planner: true
   windows: true

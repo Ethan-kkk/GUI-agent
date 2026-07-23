@@ -1,0 +1,16 @@
+task_name: wps_go_document_start
+description: 跳到当前 WPS 文档开头（Ctrl+Home）。用于长文档导航和格式化前复位。
+platform: desktop
+args_schema: {}
+defaults: {}
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: go_start
+    tool: desktop_press
+    args:
+      key: Ctrl+Home
+fallback:
+  planner: true
+  windows: true

@@ -1,0 +1,26 @@
+task_name: wps_set_hanging_indent
+description: 段落对话框悬挂缩进（特殊格式(S) → 悬挂缩进）。
+platform: desktop
+args_schema:
+  paragraph:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+defaults:
+  paragraph: 1
+  select: paragraph
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: hanging_indent
+    tool: desktop_set_paragraph
+    args:
+      special_format: hanging
+      paragraph: "{paragraph}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

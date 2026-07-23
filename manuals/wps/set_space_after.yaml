@@ -1,0 +1,31 @@
+task_name: wps_set_space_after
+description: 段后间距（磅，段落对话框 Sp_AfterPargraph）。
+platform: desktop
+args_schema:
+  space_after:
+    type: string
+    required: true
+  paragraph:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+defaults:
+  space_after: "0"
+  paragraph: 1
+  select: paragraph
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: space_after
+    tool: desktop_set_paragraph
+    args:
+      space_after: "{space_after}"
+      space_unit: 磅
+      paragraph: "{paragraph}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

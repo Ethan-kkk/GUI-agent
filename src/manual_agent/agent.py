@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from manual_agent.browser_tool import BrowserTool, BrowserToolConfig
+from manual_agent.capabilities.base import CapabilityContext
+from manual_agent.capabilities.registry import build_default_registry
 from manual_agent.evaluator import StepLogger, ToolCallLogger
 from manual_agent.logger import setup_logger
 from manual_agent.manual_candidate import ManualCandidateManager
@@ -208,15 +210,22 @@ class Agent:
             desktop_enabled=self.options.enable_desktop,
         )
 
-        # Executor
+        # Executor — browser and desktop can coexist; browser is not opened
+        # until needed (BrowserTool.start() is called lazily by the executor)
         self.executor = Executor(
-            browser=self.browser if not self.options.enable_desktop else None,
+            browser=self.browser,
             desktop=self.desktop,
             manual_manager=self.manual_manager,
             candidate_manager=self.candidate_manager,
             step_log_path=self.options.logs_dir / "agent_steps.jsonl",
             screenshot_dir=self.options.screenshot_dir,
             timeout_ms=self.options.timeout_ms,
+        )
+
+        # Task-level capabilities (domain implementations are registered here,
+        # but selected/executed outside the generic ReAct prompt).
+        self.capability_registry = build_default_registry(
+            desktop_enabled=self.options.enable_desktop and not self.options.no_manual,
         )
 
         # Interaction
@@ -240,6 +249,23 @@ class Agent:
         start_time = time.time()
         ctx = AgentContext(task=task)
         self.logger.info(f"Agent starting (mode={'react-no-manual' if self.options.no_manual else 'react'}): task={task[:120]}")
+
+        capability_result = await self._try_run_capability(task)
+        if capability_result is not None:
+            result_dict = capability_result.to_dict()
+            await self.interaction.notify(
+                "任务完成。" if capability_result.success else f"任务未完成：{capability_result.message}"
+            )
+            return AgentResult(
+                success=capability_result.success,
+                rounds=1,
+                duration_seconds=time.time() - start_time,
+                results=[result_dict],
+                errors=capability_result.errors,
+                token_usage=dict(self.planner.token_usage),
+                status=capability_result.status,
+                mode=f"capability:{capability_result.capability_name}",
+            )
 
         task_done = False
         exit_status = "failed"
@@ -428,6 +454,23 @@ class Agent:
         elif ctx.round >= self.options.max_rounds:
             exit_status = "max_rounds"
 
+        # ── Vision fallback: if ReAct failed, try VisionAgent as last resort ──
+        if not task_done and self._should_try_vision_fallback(ctx):
+            self.logger.info("ReAct failed — attempting vision fallback")
+            vision_result = await self._try_vision_fallback(task, ctx)
+            if vision_result is not None:
+                success = vision_result.get("ok", False)
+                return AgentResult(
+                    success=success,
+                    rounds=ctx.round,
+                    duration_seconds=time.time() - start_time,
+                    results=[vision_result],
+                    errors=ctx.errors,
+                    token_usage=dict(self.planner.token_usage),
+                    status="done" if success else "failed",
+                    mode="fallback:vision",
+                )
+
         await self.interaction.notify(
             "任务完成。" if task_done else
             f"任务未完成（{len(ctx.errors)} 个错误，已达最大轮数或中断）。"
@@ -446,7 +489,32 @@ class Agent:
             mode="react" if not self.options.no_manual else "react-no-manual",
         )
 
-    # ── helpers ──────────────────────────────────────────────────────────
+    async def _try_run_capability(self, task: str):
+        """Run a task-level capability when one confidently matches the task."""
+        if self.options.no_manual:
+            return None
+        capability_context = CapabilityContext(
+            task=task,
+            project_root=PROJECT_ROOT,
+            options=self.options,
+            planner=self.planner,
+            manual_manager=self.manual_manager,
+            desktop=self.desktop,
+            browser=self.browser,
+            logs_dir=self.options.logs_dir,
+            screenshot_dir=self.options.screenshot_dir,
+        )
+        selected = self.capability_registry.select(task, capability_context)
+        if selected is None:
+            return None
+        capability, match = selected
+        self.logger.info(
+            "Selected capability %s score=%.2f reason=%s",
+            match.capability_name,
+            match.score,
+            match.reason,
+        )
+        return await capability.run(capability_context)
 
     def _snapshot_to_page_state(self, snapshot: dict[str, Any] | None) -> dict[str, Any] | None:
         """Convert a raw observe snapshot into the compact page_state for the planner."""
@@ -628,6 +696,64 @@ class Agent:
             tool="browser_observe",
             args={},
         )
+
+    # ── Vision fallback (ReAct failed → try VisionAgent) ──────────────────
+
+    UIA_FAILURE_PATTERNS = (
+        "control not found", "无法定位", "no matching",
+        "empty tree", "Timeout",
+        "not found", "unable to locate", "找不到",
+    )
+
+    def _should_try_vision_fallback(self, ctx: AgentContext) -> bool:
+        """Return True if ReAct failed and errors suggest desktop/UIA is unusable."""
+        # Only fallback if we have desktop enabled (i.e. a desktop task) or
+        # the task mentions apps that could benefit from visual fallback
+        if len(ctx.errors) < 3:
+            return False
+        recent = ctx.errors[-6:]
+        matches = 0
+        for e in recent:
+            msg = str(e.get("error", "")).lower()
+            if any(pattern.lower() in msg for pattern in self.UIA_FAILURE_PATTERNS):
+                matches += 1
+        return matches >= 3
+
+    async def _try_vision_fallback(self, task: str, ctx: AgentContext) -> dict[str, Any] | None:
+        """Attempt to complete the task via VisionTool as a last resort."""
+        import asyncio
+        from manual_agent.vision_tool import VisionTool
+
+        # Build context-aware task: what did we already do?
+        completed = [
+            f"{t['action'].get('manual_name') or t['action'].get('tool', '?')} → {t['result'].get('status', '?')}"
+            for t in ctx.trace[-6:]
+            if t.get("result", {}).get("status") == "ok"
+        ]
+        if completed:
+            prefix = "此前已完成的步骤: " + "; ".join(completed) + "。现在需要用视觉方式(看截图操作)继续完成剩余任务: "
+        else:
+            prefix = "请用视觉方式(看截图操作)完成以下任务: "
+
+        vision_task = prefix + task
+
+        self.logger.info(f"Vision fallback task: {vision_task[:200]}")
+        await self.interaction.notify("ReAct 失败，尝试用视觉 Agent 兜底...")
+
+        try:
+            result = await asyncio.to_thread(
+                lambda: VisionTool().run(task=vision_task, max_steps=30)
+            )
+            ok = result.get("ok", False)
+            self.logger.info(
+                f"Vision fallback: {'OK' if ok else 'FAILED'}: "
+                f"{len(result.get('steps', []))} steps, "
+                f"reason={result.get('done_reason', '?')}"
+            )
+            return result
+        except Exception as exc:
+            self.logger.error(f"Vision fallback crashed: {exc}")
+            return None
 
     def _build_manual_catalog(self) -> list[dict[str, Any]]:
         catalog: list[dict[str, Any]] = []

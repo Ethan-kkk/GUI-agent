@@ -1,0 +1,53 @@
+task_name: wps_write_document_content
+description: 通用写入文档内容：清空当前文字文档，写入标题和按换行分隔的正文段落。内容结构由上层 DocumentSpec 决定。
+platform: desktop
+args_schema:
+  title:
+    type: string
+    required: true
+  body:
+    type: string
+    required: false
+    description: 正文段落，使用换行分段；可包含副标题、标题块、列表项等上层已渲染文本。
+defaults:
+  body: ""
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: focus_document
+    tool: desktop_focus_document
+  - name: go_document_start
+    tool: desktop_press
+    args:
+      key: Ctrl+Home
+  - name: select_to_document_end
+    tool: desktop_press
+    args:
+      key: Ctrl+Shift+End
+  - name: clear_document
+    tool: desktop_press
+    args:
+      key: Delete
+  - name: reset_normal_paragraph
+    tool: desktop_press
+    args:
+      key: Ctrl+Shift+N
+  - name: type_title
+    tool: desktop_type_text
+    args:
+      text: "{title}"
+      focus_document_first: true
+  - name: newline_after_title
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: type_body
+    tool: desktop_type_text
+    skip_if_missing_arg: body
+    args:
+      text: "{body}"
+      focus_document_first: false
+fallback:
+  planner: true
+  windows: true

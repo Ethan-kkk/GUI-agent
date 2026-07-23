@@ -1,0 +1,52 @@
+task_name: wps_write_article_benchmark
+description: 测评用多行正文（每段多句，便于观察行距/缩进/居中）。
+platform: desktop
+args_schema:
+  title:
+    type: string
+    required: false
+  body:
+    type: string
+    required: false
+defaults:
+  title: 桌面自动化测评稿
+  body: |
+    【第一段·行距】本段应设为 1.5 倍行距。同一段内写满多行：若行距生效，行与行之间应明显比默认更疏。请对比本段与第二段的行高差异。继续填充文字以便自动换行：自动化测评需要肉眼能分辨的段落高度，而不是每段只有一行。
+    【第二段·对照】本段不设特殊行距，作为对照组。同样写多行默认行距文字。若第一段 1.5 倍生效，第一段应比本段更疏朗。多行内容帮助确认格式作用在整段而不是误作用到文末。
+    【第三段·首行缩进】本段应首行缩进。第一行向右缩进约两字，其余行顶格。多行用于确认只有段首缩进而非整段右移。再写几句占位，让这一段在页面上占满两三行。
+    【第四段·居中】本段应居中对齐。每一行都应靠近页面中线，而不是仅最后一行居中。多行居中是检验对齐是否作用在本段的关键。结尾句同样应居中显示。
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: focus_document
+    tool: desktop_focus_document
+  - name: go_document_start
+    tool: desktop_press
+    args:
+      key: Ctrl+Home
+  - name: select_to_document_end
+    tool: desktop_press
+    args:
+      key: Ctrl+Shift+End
+  - name: clear_document
+    tool: desktop_press
+    args:
+      key: Delete
+  - name: type_title
+    tool: desktop_type_text
+    args:
+      text: "{title}"
+      focus_document_first: true
+  - name: newline_after_title
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: type_body
+    tool: desktop_type_text
+    args:
+      text: "{body}"
+      focus_document_first: false
+fallback:
+  planner: true
+  windows: true

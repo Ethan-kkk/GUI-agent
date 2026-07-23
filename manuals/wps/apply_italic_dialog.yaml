@@ -1,0 +1,30 @@
+task_name: wps_apply_italic_dialog
+description: 倾斜（字体框字形 ListItem）。
+platform: desktop
+args_schema:
+  line:
+    type: integer
+    required: false
+  paragraph:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+defaults:
+  line: 1
+  select: line
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: italic_via_dialog
+    tool: desktop_set_font_style
+    args:
+      style: 倾斜
+      line: "{line}"
+      paragraph: "{paragraph}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

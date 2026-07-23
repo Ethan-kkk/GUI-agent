@@ -1,0 +1,26 @@
+task_name: wps_go_paragraph
+description: 跳到 WPS 文档第 N 个逻辑段落开头。长文档精确定位优先用 paragraph，不用视觉行。
+platform: desktop
+args_schema:
+  paragraph:
+    type: integer
+    required: true
+    description: 1-based 逻辑段落号
+  focus_document_first:
+    type: boolean
+    required: false
+defaults:
+  paragraph: 1
+  focus_document_first: true
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: go_paragraph
+    tool: desktop_go_paragraph
+    args:
+      paragraph: "{paragraph}"
+      focus_document_first: "{focus_document_first}"
+fallback:
+  planner: true
+  windows: true

@@ -1,0 +1,30 @@
+task_name: wps_apply_bold_dialog
+description: 加粗（字体框字形 ListItem，与 ribbon Ctrl+B 等效但更稳于对话框内树）。
+platform: desktop
+args_schema:
+  line:
+    type: integer
+    required: false
+  paragraph:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+defaults:
+  line: 1
+  select: line
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: bold_via_dialog
+    tool: desktop_set_font_style
+    args:
+      style: 加粗
+      line: "{line}"
+      paragraph: "{paragraph}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

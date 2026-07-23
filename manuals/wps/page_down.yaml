@@ -1,0 +1,16 @@
+task_name: wps_page_down
+description: WPS 当前文档向下翻一页（PageDown）。用于长文档浏览，不用于精确段落定位。
+platform: desktop
+args_schema: {}
+defaults: {}
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: page_down
+    tool: desktop_press
+    args:
+      key: PageDown
+fallback:
+  planner: true
+  windows: true

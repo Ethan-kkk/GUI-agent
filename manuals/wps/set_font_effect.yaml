@@ -1,0 +1,40 @@
+task_name: wps_set_font_effect
+description: 字体对话框「效果」区复选框（删除线/上标/下标/隐藏文字等）。
+platform: desktop
+args_schema:
+  effect:
+    type: string
+    required: true
+    description: strikethrough | double_strikethrough | superscript | subscript | all_caps | small_caps | hidden
+  enabled:
+    type: boolean
+    required: false
+    description: 勾选或取消，默认 true
+  line:
+    type: integer
+    required: false
+  paragraph:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+defaults:
+  line: 1
+  select: line
+  enabled: true
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: set_font_effect
+    tool: desktop_set_font_effect
+    args:
+      effect: "{effect}"
+      enabled: "{enabled}"
+      line: "{line}"
+      paragraph: "{paragraph}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

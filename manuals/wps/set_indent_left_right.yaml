@@ -1,0 +1,35 @@
+task_name: wps_set_indent_left_right
+description: 文本之前/之后缩进（字符，Sp_BeforeText / Sp_AfterText）。
+platform: desktop
+args_schema:
+  indent_left:
+    type: string
+    required: false
+  indent_right:
+    type: string
+    required: false
+  paragraph:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+defaults:
+  indent_left: "2"
+  paragraph: 1
+  select: paragraph
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: indent_lr
+    tool: desktop_set_paragraph
+    args:
+      indent_left: "{indent_left}"
+      indent_right: "{indent_right}"
+      indent_unit: 字符
+      paragraph: "{paragraph}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

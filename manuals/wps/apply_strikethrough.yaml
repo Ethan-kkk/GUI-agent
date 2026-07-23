@@ -1,0 +1,35 @@
+task_name: wps_apply_strikethrough
+description: 删除线（字体框 删除线(K) 复选框）。
+platform: desktop
+args_schema:
+  enabled:
+    type: boolean
+    required: false
+  line:
+    type: integer
+    required: false
+  paragraph:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+defaults:
+  line: 1
+  select: line
+  enabled: true
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: strikethrough
+    tool: desktop_set_font_effect
+    args:
+      effect: strikethrough
+      enabled: "{enabled}"
+      line: "{line}"
+      paragraph: "{paragraph}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

@@ -1,0 +1,120 @@
+task_name: wps_write_numbered_list
+description: 用 WPS 自动编号输入一个短列表，并在列表后退出编号状态写入普通正文。用于验证编号能力不会污染后续段落。
+platform: desktop
+args_schema:
+  title:
+    type: string
+    required: false
+  intro:
+    type: string
+    required: false
+  item1_prefix:
+    type: string
+    required: false
+  item1:
+    type: string
+    required: false
+  item2:
+    type: string
+    required: false
+  item3:
+    type: string
+    required: false
+  after_text:
+    type: string
+    required: false
+defaults:
+  title: WPS 自动编号能力验证
+  intro: 以下列表由 WPS 自动编号生成：
+  item1_prefix: 一、
+  item1: 核对任务目标
+  item2: 编写报告正文
+  item3: 保存并导出文件
+  after_text: 编号后正文：本段用于确认列表已经结束，不应带编号。
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: focus_document
+    tool: desktop_focus_document
+  - name: go_document_start
+    tool: desktop_press
+    args:
+      key: Ctrl+Home
+  - name: select_to_document_end
+    tool: desktop_press
+    args:
+      key: Ctrl+Shift+End
+  - name: clear_document
+    tool: desktop_press
+    args:
+      key: Delete
+  - name: reset_normal_paragraph
+    tool: desktop_press
+    args:
+      key: Ctrl+Shift+N
+  - name: type_title
+    tool: desktop_type_text
+    args:
+      text: "{title}"
+      focus_document_first: true
+  - name: newline_after_title
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: type_intro
+    tool: desktop_type_text
+    args:
+      text: "{intro}"
+      focus_document_first: false
+  - name: newline_after_intro
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: reset_before_numbering
+    tool: desktop_press
+    args:
+      key: Ctrl+Shift+N
+  - name: trigger_numbering_item1
+    tool: desktop_type_text
+    args:
+      text: "{item1_prefix}{item1}"
+      focus_document_first: false
+  - name: newline_after_item1
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: type_item2
+    tool: desktop_type_text
+    args:
+      text: "{item2}"
+      focus_document_first: false
+  - name: newline_after_item2
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: type_item3
+    tool: desktop_type_text
+    args:
+      text: "{item3}"
+      focus_document_first: false
+  - name: newline_after_item3
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: exit_numbering
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: reset_after_numbering
+    tool: desktop_press
+    args:
+      key: Ctrl+Shift+N
+  - name: type_after_text
+    tool: desktop_type_text
+    args:
+      text: "{after_text}"
+      focus_document_first: false
+fallback:
+  planner: true
+  windows: true

@@ -1,0 +1,32 @@
+task_name: wps_append_content
+description: 在 WPS 文档末尾追加一段或多段内容。用于报告结尾补充说明、附录或总结。
+platform: desktop
+args_schema:
+  text:
+    type: string
+    required: true
+    description: 要追加到文档末尾的文本，可包含换行
+defaults:
+  text: 追加的报告补充内容。
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: focus_document
+    tool: desktop_focus_document
+  - name: go_end
+    tool: desktop_press
+    args:
+      key: Ctrl+End
+  - name: newline_before_append
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: type_append
+    tool: desktop_type_text
+    args:
+      text: "{text}"
+      focus_document_first: false
+fallback:
+  planner: true
+  windows: true

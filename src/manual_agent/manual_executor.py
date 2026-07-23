@@ -32,9 +32,11 @@ SUPPORTED_MANUAL_TOOLS = {
     "browser_upload_file",
     "manual_run",
     "desktop_open_app",
+    "desktop_kill_processes",
     "desktop_attach_window",
     "desktop_observe",
     "desktop_click",
+    "desktop_dismiss_dialogs",
     "desktop_type_text",
     "desktop_press",
     "desktop_wait_for_name",
@@ -44,18 +46,27 @@ SUPPORTED_MANUAL_TOOLS = {
     "desktop_new_blank_document",
     "desktop_go_line",
     "desktop_select_line",
+    "desktop_go_paragraph",
+    "desktop_select_paragraph",
     "desktop_select_all",
     "desktop_apply_format",
     "desktop_set_font_size",
     "desktop_set_font_name",
+    "desktop_set_font_style",
+    "desktop_set_chinese_font_size",
+    "desktop_set_western_font_name",
+    "desktop_set_emphasis_mark",
+    "desktop_set_font_effect",
     "desktop_set_paragraph",
 }
 
 DESKTOP_MANUAL_TOOLS = {
     "desktop_open_app",
+    "desktop_kill_processes",
     "desktop_attach_window",
     "desktop_observe",
     "desktop_click",
+    "desktop_dismiss_dialogs",
     "desktop_type_text",
     "desktop_press",
     "desktop_wait_for_name",
@@ -65,10 +76,17 @@ DESKTOP_MANUAL_TOOLS = {
     "desktop_new_blank_document",
     "desktop_go_line",
     "desktop_select_line",
+    "desktop_go_paragraph",
+    "desktop_select_paragraph",
     "desktop_select_all",
     "desktop_apply_format",
     "desktop_set_font_size",
     "desktop_set_font_name",
+    "desktop_set_font_style",
+    "desktop_set_chinese_font_size",
+    "desktop_set_western_font_name",
+    "desktop_set_emphasis_mark",
+    "desktop_set_font_effect",
     "desktop_set_paragraph",
 }
 
@@ -389,9 +407,31 @@ class ManualRunner:
             nested_name = self._step_arg(step, context, "manual", "manual_name", "name")
             if not nested_name:
                 raise ValueError(f"manual_run step missing manual name: {step.get('name')}")
-            nested_args = self._render_value(step.get("args") or {}, context)
+            raw_nested_args = step.get("args") or {}
+            parent_provided = {
+                str(key)
+                for key in (context.get("__provided_arg_keys") or ())
+                if not str(key).startswith("__") and not str(key).endswith("_url") and str(key) != "dry_run"
+            }
+            nested_args = self._render_value(raw_nested_args, context)
             if not isinstance(nested_args, dict):
                 nested_args = {}
+            explicit_clean_keys: set[str] = set()
+            raw_clean_args: dict[str, Any] = {}
+            if isinstance(raw_nested_args, dict):
+                raw_clean_args = {
+                    key: value
+                    for key, value in raw_nested_args.items()
+                    if key not in {"manual", "manual_name", "name"}
+                }
+            else:
+                source_key = self._placeholder_key(raw_nested_args)
+                if source_key is None or source_key in parent_provided:
+                    explicit_clean_keys.update(
+                        str(key)
+                        for key in nested_args
+                        if not str(key).startswith("__") and not str(key).endswith("_url") and str(key) != "dry_run"
+                    )
             clean_args = {
                 key: value
                 for key, value in nested_args.items()
@@ -399,10 +439,31 @@ class ManualRunner:
             }
             if isinstance(clean_args.get("args"), dict):
                 inner_args = clean_args.pop("args")
+                raw_inner_args = raw_clean_args.pop("args", None)
                 clean_args = {**clean_args, **inner_args}
+                if isinstance(raw_inner_args, dict):
+                    raw_clean_args = {**raw_clean_args, **raw_inner_args}
+                else:
+                    source_key = self._placeholder_key(raw_inner_args)
+                    if source_key is None or source_key in parent_provided:
+                        explicit_clean_keys.update(
+                            str(key)
+                            for key in inner_args
+                            if not str(key).startswith("__") and not str(key).endswith("_url") and str(key) != "dry_run"
+                        )
+            forwarded_provided: set[str] = set()
+            for key, raw_value in raw_clean_args.items():
+                key_text = str(key)
+                if key_text.startswith("__") or key_text.endswith("_url") or key_text == "dry_run":
+                    continue
+                source_key = self._placeholder_key(raw_value)
+                if source_key is None or source_key in parent_provided:
+                    forwarded_provided.add(key_text)
+            forwarded_provided.update(explicit_clean_keys)
+            nested_provided_keys = tuple(sorted(forwarded_provided))
             nested_result = await self.run(
                 str(nested_name),
-                args={**context, **clean_args},
+                args={**context, **clean_args, "__provided_arg_keys": nested_provided_keys},
                 dry_run=bool(context.get("dry_run", True)),
             )
             output_key = step.get("output_key") or str(nested_name).replace("/", "_")
@@ -545,23 +606,40 @@ class ManualRunner:
         tool_name = step["tool"]
         timeout_s = float(step.get("timeout_s") or max(self.config.timeout_ms / 1000.0, 1.0))
 
+        if tool_name == "desktop_kill_processes":
+            names_value = self._step_arg(step, context, "names", "processes", "process_names")
+            if names_value is None:
+                name_value = self._step_arg(step, context, "name", "process", "process_name") or "wps.exe"
+                names = [str(name_value)]
+            elif isinstance(names_value, (list, tuple)):
+                names = [str(name) for name in names_value]
+            else:
+                names = [part.strip() for part in str(names_value).split(",") if part.strip()]
+
+            def _kill() -> dict[str, Any]:
+                return desktop.kill_processes(names)
+
+            result = await asyncio.to_thread(_kill)
+            outputs[step.get("output_key") or "killed_processes"] = result
+            return result
+
         if tool_name == "desktop_open_app":
             app = str(self._step_arg(step, context, "app") or "wps_writer")
             exe = self._step_arg(step, context, "exe", "path")
             if isinstance(exe, str) and (not exe.strip() or exe.strip() in ("{exe}", "{path}")):
                 exe = None
-            attach_existing = bool(step.get("attach_existing", True))
+            attach_existing = self._bool_value(step.get("attach_existing"), True)
             if "attach_existing" in (step.get("args") or {}):
-                attach_existing = bool(step["args"]["attach_existing"])
+                attach_existing = self._bool_value(self._step_arg(step, context, "attach_existing"), True)
             wait_s = self._step_arg(step, context, "wait_s")
             wait_val = float(wait_s) if wait_s is not None else None
 
             def _open() -> dict[str, Any]:
                 ensure_document = True
                 if "ensure_document" in (step.get("args") or {}):
-                    ensure_document = bool(step["args"]["ensure_document"])
+                    ensure_document = self._bool_value(self._step_arg(step, context, "ensure_document"), True)
                 elif "ensure_document" in step:
-                    ensure_document = bool(step["ensure_document"])
+                    ensure_document = self._bool_value(step["ensure_document"], True)
                 if app in ("wps_writer", "wps", "wps_office"):
                     from manual_agent.wps_app import open_wps_writer
                     return open_wps_writer(
@@ -640,6 +718,35 @@ class ManualRunner:
             result = await asyncio.to_thread(_click)
             if result.get("selector_used"):
                 self._remember_selector(step, str(result["selector_used"]), selectors_used)
+            return result
+
+        if tool_name == "desktop_dismiss_dialogs":
+            names_value = self._step_arg(step, context, "names", "buttons", "button_names")
+            if names_value is None:
+                names = ["关闭", "完成", "确定", "OK"]
+            elif isinstance(names_value, (list, tuple)):
+                names = [str(name) for name in names_value]
+            else:
+                names = [part.strip() for part in str(names_value).split(",") if part.strip()]
+            attempts_raw = self._step_arg(step, context, "attempts")
+            interval_raw = self._step_arg(step, context, "interval_s", "interval")
+            press_esc_raw = self._step_arg(step, context, "press_esc")
+            window_name_re = self._step_arg(step, context, "window_name_re", "name_re")
+            attempts = int(attempts_raw) if attempts_raw is not None and str(attempts_raw).strip() else 3
+            interval = float(interval_raw) if interval_raw is not None and str(interval_raw).strip() else 0.4
+            press_esc = True if press_esc_raw is None else self._bool_value(press_esc_raw, True)
+
+            def _dismiss() -> dict[str, Any]:
+                return desktop.dismiss_dialogs(
+                    names,
+                    attempts=attempts,
+                    interval_s=interval,
+                    press_esc=press_esc,
+                    window_name_re=str(window_name_re) if window_name_re else None,
+                )
+
+            result = await asyncio.to_thread(_dismiss)
+            outputs[step.get("output_key") or "dismiss_dialogs"] = result
             return result
 
         if tool_name == "desktop_type_text":
@@ -778,6 +885,34 @@ class ManualRunner:
             outputs[step.get("output_key") or "selection"] = result
             return result
 
+        if tool_name == "desktop_go_paragraph":
+            paragraph = self._step_arg(step, context, "paragraph")
+            para_n = int(paragraph) if paragraph is not None and str(paragraph).strip() not in ("", "{paragraph}") else 1
+            focus_doc = bool(step.get("focus_document_first", True))
+            if "focus_document_first" in (step.get("args") or {}):
+                focus_doc = bool(step["args"]["focus_document_first"])
+
+            def _go_para() -> dict[str, Any]:
+                return desktop.go_paragraph(para_n, focus_document_first=focus_doc)
+
+            result = await asyncio.to_thread(_go_para)
+            outputs[step.get("output_key") or "go_paragraph"] = result
+            return result
+
+        if tool_name == "desktop_select_paragraph":
+            paragraph = self._step_arg(step, context, "paragraph")
+            para_n = int(paragraph) if paragraph is not None and str(paragraph).strip() not in ("", "{paragraph}") else 1
+            focus_doc = bool(step.get("focus_document_first", True))
+            if "focus_document_first" in (step.get("args") or {}):
+                focus_doc = bool(step["args"]["focus_document_first"])
+
+            def _sel_para() -> dict[str, Any]:
+                return desktop.select_paragraph(para_n, focus_document_first=focus_doc)
+
+            result = await asyncio.to_thread(_sel_para)
+            outputs[step.get("output_key") or "selection"] = result
+            return result
+
         if tool_name == "desktop_select_all":
             focus_doc = bool(step.get("focus_document_first", True))
             if "focus_document_first" in (step.get("args") or {}):
@@ -789,6 +924,57 @@ class ManualRunner:
             result = await asyncio.to_thread(_sel_all)
             outputs[step.get("output_key") or "selection"] = result
             return result
+
+        def _wps_selection_args(default_select: str = "line") -> tuple[int | None, int | None, str, bool, float]:
+            select_mode = self._step_arg(step, context, "select") or default_select
+            select_text = str(select_mode).strip().lower()
+            line = self._step_arg(step, context, "line")
+            paragraph = self._step_arg(step, context, "paragraph")
+            line_n = int(line) if line is not None and str(line).strip() not in ("", "{line}") else None
+            para_n = (
+                int(paragraph)
+                if paragraph is not None and str(paragraph).strip() not in ("", "{paragraph}")
+                else None
+            )
+            provided = set(context.get("__provided_arg_keys") or ())
+
+            def _value_is_blank(value: Any) -> bool:
+                if value is None:
+                    return True
+                if isinstance(value, str) and (value.strip() == "" or (value.strip().startswith("{") and value.strip().endswith("}"))):
+                    return True
+                return False
+
+            def _explicit_arg(name: str) -> bool:
+                raw_args = step.get("args") or {}
+                if name in step:
+                    raw_value = step[name]
+                elif isinstance(raw_args, dict) and name in raw_args:
+                    raw_value = raw_args[name]
+                else:
+                    return name in provided and not _value_is_blank(context.get(name))
+                rendered = self._render_value(raw_value, context)
+                if _value_is_blank(rendered):
+                    return False
+                source_key = self._placeholder_key(raw_value)
+                return source_key is None or source_key in provided
+
+            paragraph_explicit = _explicit_arg("paragraph")
+            line_explicit = _explicit_arg("line")
+            select_explicit = _explicit_arg("select")
+            if select_text == "line" and para_n is not None and paragraph_explicit and not select_explicit:
+                # Several WPS font-dialog manuals default to line=1/select=line for
+                # backward compatibility. If the caller supplies only paragraph=N,
+                # prefer the requested paragraph instead of silently formatting line 1.
+                if not line_explicit or line_n is None:
+                    select_text = "paragraph"
+                    line_n = None
+            focus_doc = bool(step.get("focus_document_first", True))
+            if "focus_document_first" in (step.get("args") or {}):
+                focus_doc = bool(step["args"]["focus_document_first"])
+            timeout_override = self._step_arg(step, context, "timeout_s")
+            timeout_val = float(timeout_override) if timeout_override is not None else timeout_s
+            return line_n, para_n, select_text, focus_doc, timeout_val
 
         if tool_name == "desktop_apply_format":
             action = self._step_arg(step, context, "action", "format")
@@ -835,20 +1021,7 @@ class ManualRunner:
             size = self._step_arg(step, context, "size")
             if size is None or str(size).strip() == "":
                 raise ValueError(f"desktop_set_font_size missing size: {step.get('name')}")
-            select_mode = self._step_arg(step, context, "select") or "line"
-            line = self._step_arg(step, context, "line")
-            paragraph = self._step_arg(step, context, "paragraph")
-            line_n = int(line) if line is not None and str(line).strip() not in ("", "{line}") else None
-            para_n = (
-                int(paragraph)
-                if paragraph is not None and str(paragraph).strip() not in ("", "{paragraph}")
-                else None
-            )
-            focus_doc = bool(step.get("focus_document_first", True))
-            if "focus_document_first" in (step.get("args") or {}):
-                focus_doc = bool(step["args"]["focus_document_first"])
-            timeout_override = self._step_arg(step, context, "timeout_s")
-            timeout_val = float(timeout_override) if timeout_override is not None else timeout_s
+            line_n, para_n, select_mode, focus_doc, timeout_val = _wps_selection_args()
 
             from manual_agent.wps_app import set_wps_font_size
 
@@ -871,20 +1044,7 @@ class ManualRunner:
             font = self._step_arg(step, context, "font", "font_name", "name")
             if font is None or str(font).strip() == "":
                 raise ValueError(f"desktop_set_font_name missing font: {step.get('name')}")
-            select_mode = self._step_arg(step, context, "select") or "line"
-            line = self._step_arg(step, context, "line")
-            paragraph = self._step_arg(step, context, "paragraph")
-            line_n = int(line) if line is not None and str(line).strip() not in ("", "{line}") else None
-            para_n = (
-                int(paragraph)
-                if paragraph is not None and str(paragraph).strip() not in ("", "{paragraph}")
-                else None
-            )
-            focus_doc = bool(step.get("focus_document_first", True))
-            if "focus_document_first" in (step.get("args") or {}):
-                focus_doc = bool(step["args"]["focus_document_first"])
-            timeout_override = self._step_arg(step, context, "timeout_s")
-            timeout_val = float(timeout_override) if timeout_override is not None else timeout_s
+            line_n, para_n, select_mode, focus_doc, timeout_val = _wps_selection_args()
             prefer_cn = True
             if "prefer_chinese" in (step.get("args") or {}):
                 prefer_cn = bool(step["args"]["prefer_chinese"])
@@ -907,6 +1067,122 @@ class ManualRunner:
 
             result = await asyncio.to_thread(_set_font)
             outputs[step.get("output_key") or "font_name"] = result
+            return result
+
+        def _wps_sel_args(step, context):
+            return _wps_selection_args()
+
+        if tool_name == "desktop_set_font_style":
+            style = self._step_arg(step, context, "style")
+            if style is None or str(style).strip() == "":
+                raise ValueError(f"desktop_set_font_style missing style: {step.get('name')}")
+            line_n, para_n, sel, focus_doc, timeout_val = _wps_sel_args(step, context)
+            from manual_agent.wps_app import set_wps_font_style
+
+            result = await asyncio.to_thread(
+                lambda: set_wps_font_style(
+                    desktop,
+                    style,
+                    line=line_n,
+                    paragraph=para_n,
+                    select=sel,
+                    focus_document_first=focus_doc,
+                    timeout_s=timeout_val,
+                )
+            )
+            outputs[step.get("output_key") or "font_style"] = result
+            return result
+
+        if tool_name == "desktop_set_chinese_font_size":
+            size_name = self._step_arg(step, context, "size_name", "size")
+            if size_name is None or str(size_name).strip() == "":
+                raise ValueError(f"desktop_set_chinese_font_size missing size_name: {step.get('name')}")
+            line_n, para_n, sel, focus_doc, timeout_val = _wps_sel_args(step, context)
+            from manual_agent.wps_app import set_wps_chinese_font_size
+
+            result = await asyncio.to_thread(
+                lambda: set_wps_chinese_font_size(
+                    desktop,
+                    size_name,
+                    line=line_n,
+                    paragraph=para_n,
+                    select=sel,
+                    focus_document_first=focus_doc,
+                    timeout_s=timeout_val,
+                )
+            )
+            outputs[step.get("output_key") or "chinese_font_size"] = result
+            return result
+
+        if tool_name == "desktop_set_western_font_name":
+            font = self._step_arg(step, context, "font", "font_name", "name")
+            if font is None or str(font).strip() == "":
+                raise ValueError(f"desktop_set_western_font_name missing font: {step.get('name')}")
+            line_n, para_n, sel, focus_doc, timeout_val = _wps_sel_args(step, context)
+            from manual_agent.wps_app import set_wps_western_font_name
+
+            result = await asyncio.to_thread(
+                lambda: set_wps_western_font_name(
+                    desktop,
+                    font,
+                    line=line_n,
+                    paragraph=para_n,
+                    select=sel,
+                    focus_document_first=focus_doc,
+                    timeout_s=timeout_val,
+                )
+            )
+            outputs[step.get("output_key") or "western_font"] = result
+            return result
+
+        if tool_name == "desktop_set_emphasis_mark":
+            mark = self._step_arg(step, context, "mark")
+            if mark is None or str(mark).strip() == "":
+                raise ValueError(f"desktop_set_emphasis_mark missing mark: {step.get('name')}")
+            line_n, para_n, sel, focus_doc, timeout_val = _wps_sel_args(step, context)
+            from manual_agent.wps_app import set_wps_emphasis_mark
+
+            result = await asyncio.to_thread(
+                lambda: set_wps_emphasis_mark(
+                    desktop,
+                    mark,
+                    line=line_n,
+                    paragraph=para_n,
+                    select=sel,
+                    focus_document_first=focus_doc,
+                    timeout_s=timeout_val,
+                )
+            )
+            outputs[step.get("output_key") or "emphasis"] = result
+            return result
+
+        if tool_name == "desktop_set_font_effect":
+            effect = self._step_arg(step, context, "effect")
+            if effect is None or str(effect).strip() == "":
+                raise ValueError(f"desktop_set_font_effect missing effect: {step.get('name')}")
+            line_n, para_n, sel, focus_doc, timeout_val = _wps_sel_args(step, context)
+            enabled_raw = self._step_arg(step, context, "enabled")
+            if enabled_raw is None or str(enabled_raw).strip() in ("", "{enabled}"):
+                enabled = True
+            elif isinstance(enabled_raw, bool):
+                enabled = enabled_raw
+            else:
+                enabled = str(enabled_raw).strip().lower() in ("1", "true", "yes", "on")
+            from manual_agent.wps_app import set_wps_font_effect
+
+            result = await asyncio.to_thread(
+                lambda: set_wps_font_effect(
+                    desktop,
+                    effect,
+                    enabled=enabled,
+                    line=line_n,
+                    paragraph=para_n,
+                    select=sel,
+                    focus_document_first=focus_doc,
+                    timeout_s=timeout_val,
+                )
+            )
+            outputs[step.get("output_key") or "font_effect"] = result
             return result
 
         if tool_name == "desktop_set_paragraph":
@@ -938,9 +1214,50 @@ class ManualRunner:
                     "首行",
                     "首行缩进",
                 )
-            if line_spacing is None and indent_flag is None:
+            alignment_arg = self._step_arg(step, context, "alignment")
+            special_fmt = self._step_arg(step, context, "special_format", "specialFormat")
+            outline = self._step_arg(step, context, "outline_level", "outlineLevel")
+            sb = self._step_arg(step, context, "space_before", "spaceBefore")
+            sa = self._step_arg(step, context, "space_after", "spaceAfter")
+            il = self._step_arg(step, context, "indent_left", "indentLeft")
+            ir = self._step_arg(step, context, "indent_right", "indentRight")
+            iu = self._step_arg(step, context, "indent_unit", "indentUnit")
+            su = self._step_arg(step, context, "space_unit", "spaceUnit")
+
+            def _empty(v, *placeholders):
+                if v is None:
+                    return True
+                if isinstance(v, str) and v.strip() in ("", *placeholders):
+                    return True
+                return False
+
+            if isinstance(alignment_arg, str) and alignment_arg.strip() in ("", "{alignment}"):
+                alignment_arg = None
+            if isinstance(special_fmt, str) and special_fmt.strip() in ("", "{special_format}"):
+                special_fmt = None
+            if _empty(outline, "{outline_level}"):
+                outline = None
+            if _empty(sb, "{space_before}"):
+                sb = None
+            if _empty(sa, "{space_after}"):
+                sa = None
+            if _empty(il, "{indent_left}"):
+                il = None
+            if _empty(ir, "{indent_right}"):
+                ir = None
+            if (
+                line_spacing is None
+                and indent_flag is None
+                and alignment_arg is None
+                and special_fmt is None
+                and outline is None
+                and sb is None
+                and sa is None
+                and il is None
+                and ir is None
+            ):
                 raise ValueError(
-                    f"desktop_set_paragraph needs line_spacing and/or first_line_indent: {step.get('name')}"
+                    f"desktop_set_paragraph needs at least one paragraph attribute: {step.get('name')}"
                 )
             select_mode = self._step_arg(step, context, "select") or "paragraph"
             line = self._step_arg(step, context, "line")
@@ -964,6 +1281,15 @@ class ManualRunner:
                     desktop,
                     line_spacing=str(line_spacing) if line_spacing is not None else None,
                     first_line_indent=indent_flag,
+                    special_format=str(special_fmt) if special_fmt is not None else None,
+                    alignment=str(alignment_arg) if alignment_arg is not None else None,
+                    outline_level=outline,
+                    space_before=sb,
+                    space_after=sa,
+                    indent_left=il,
+                    indent_right=ir,
+                    indent_unit=str(iu) if iu is not None and str(iu).strip() not in ("", "{indent_unit}") else None,
+                    space_unit=str(su) if su is not None and str(su).strip() not in ("", "{space_unit}") else None,
                     line=line_n,
                     paragraph=para_n,
                     select=str(select_mode),
@@ -1648,13 +1974,39 @@ class ManualRunner:
         args: dict[str, Any],
         dry_run: bool,
     ) -> dict[str, Any]:
+        explicit_provided = args.get("__provided_arg_keys")
+        if explicit_provided is not None:
+            provided_arg_keys = tuple(str(key) for key in explicit_provided)
+        else:
+            provided_arg_keys = tuple(
+                str(key)
+                for key in args
+                if not str(key).startswith("__") and not str(key).endswith("_url") and str(key) != "dry_run"
+            )
         context: dict[str, Any] = {}
         context.update(manual.get("defaults") or {})
         context.update(args)
         context["dry_run"] = dry_run
         for key, value in list(context.items()):
             context[f"{key}_url"] = quote(str(value))
+        context["__provided_arg_keys"] = provided_arg_keys
         return context
+
+    def _bool_value(self, value: Any, default: bool = False) -> bool:
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return bool(value)
+        text = str(value).strip().lower()
+        if text in ("", "none", "null"):
+            return default
+        if text in ("1", "true", "yes", "on", "y"):
+            return True
+        if text in ("0", "false", "no", "off", "n"):
+            return False
+        return bool(value)
 
     def _step_arg(self, step: dict[str, Any], context: dict[str, Any], *keys: str) -> Any:
         args = step.get("args") or {}
@@ -1670,6 +2022,20 @@ class ManualRunner:
                     return context.get(str(value))
                 return self._render_value(value, context)
         return None
+
+    def _placeholder_key(self, value: Any) -> str | None:
+        if not isinstance(value, str):
+            return None
+        formatter = Formatter()
+        parsed = list(formatter.parse(value))
+        if len(parsed) != 1:
+            return None
+        literal, field_name, format_spec, conversion = parsed[0]
+        if literal or not field_name or format_spec or conversion is not None:
+            return None
+        if value.strip() != "{" + field_name + "}":
+            return None
+        return field_name
 
     def _render_value(self, value: Any, context: dict[str, Any]) -> Any:
         if isinstance(value, str):

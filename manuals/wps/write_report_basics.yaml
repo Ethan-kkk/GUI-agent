@@ -1,0 +1,156 @@
+task_name: wps_write_report_basics
+description: 写入基础结构化报告（标题、副标题、三节正文、结论）。只负责内容写入；格式化由其他 WPS 手册完成。
+platform: desktop
+args_schema:
+  title:
+    type: string
+    required: false
+  subtitle:
+    type: string
+    required: false
+  section1_heading:
+    type: string
+    required: false
+  section1_body:
+    type: string
+    required: false
+  section2_heading:
+    type: string
+    required: false
+  section2_body:
+    type: string
+    required: false
+  section3_heading:
+    type: string
+    required: false
+  section3_body:
+    type: string
+    required: false
+  conclusion_heading:
+    type: string
+    required: false
+  conclusion_body:
+    type: string
+    required: false
+defaults:
+  title: 桌面自动化实践报告
+  subtitle: —— 基于操作手册增强型 GUI Agent 的阶段性验证
+  section1_heading: 背景与目标
+  section1_body: 本报告用于验证 GUI Agent 在 WPS 桌面端完成真实办公任务的基础能力，包括打开客户端、新建文字文档、写入报告内容、设置常见格式、保存文档并导出 PDF。
+  section2_heading: 实施方案
+  section2_body: 系统采用操作手册优先的方式组织桌面自动化步骤。WPS 领域知识沉淀在手册和应用适配层中，通用桌面工具只负责窗口、键盘、选择和控件操作。
+  section3_heading: 阶段成果
+  section3_body: 初始成果段落，稍后会被替换，用于验证长文档中的段落级编辑能力。
+  conclusion_heading: 结论
+  conclusion_body: 当前阶段已经形成基础报告生成闭环，能够支撑二阶段 WPS 任务目标，并为后续更多桌面应用适配提供可复用模式。
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: focus_document
+    tool: desktop_focus_document
+  - name: go_document_start
+    tool: desktop_press
+    args:
+      key: Ctrl+Home
+  - name: select_to_document_end
+    tool: desktop_press
+    args:
+      key: Ctrl+Shift+End
+  - name: clear_document
+    tool: desktop_press
+    args:
+      key: Delete
+  - name: reset_normal_paragraph
+    tool: desktop_press
+    args:
+      key: Ctrl+Shift+N
+  - name: type_title
+    tool: desktop_type_text
+    args:
+      text: "{title}"
+      focus_document_first: true
+  - name: newline_after_title
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: type_subtitle
+    tool: desktop_type_text
+    args:
+      text: "{subtitle}"
+      focus_document_first: false
+  - name: newline_after_subtitle
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: type_section1_heading
+    tool: desktop_type_text
+    args:
+      text: "{section1_heading}"
+      focus_document_first: false
+  - name: newline_after_section1_heading
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: type_section1_body
+    tool: desktop_type_text
+    args:
+      text: "{section1_body}"
+      focus_document_first: false
+  - name: newline_after_section1_body
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: type_section2_heading
+    tool: desktop_type_text
+    args:
+      text: "{section2_heading}"
+      focus_document_first: false
+  - name: newline_after_section2_heading
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: type_section2_body
+    tool: desktop_type_text
+    args:
+      text: "{section2_body}"
+      focus_document_first: false
+  - name: newline_after_section2_body
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: type_section3_heading
+    tool: desktop_type_text
+    args:
+      text: "{section3_heading}"
+      focus_document_first: false
+  - name: newline_after_section3_heading
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: type_section3_body
+    tool: desktop_type_text
+    args:
+      text: "{section3_body}"
+      focus_document_first: false
+  - name: newline_after_section3_body
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: type_conclusion_heading
+    tool: desktop_type_text
+    args:
+      text: "{conclusion_heading}"
+      focus_document_first: false
+  - name: newline_after_conclusion_heading
+    tool: desktop_press
+    args:
+      key: Enter
+  - name: type_conclusion_body
+    tool: desktop_type_text
+    args:
+      text: "{conclusion_body}"
+      focus_document_first: false
+fallback:
+  planner: true
+  windows: true

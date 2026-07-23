@@ -1,0 +1,36 @@
+task_name: wps_replace_paragraph
+description: 替换 WPS 文档第 N 个逻辑段落的文本。用于真实报告中修改某一段内容。
+platform: desktop
+args_schema:
+  paragraph:
+    type: integer
+    required: true
+    description: 1-based 逻辑段落号
+  text:
+    type: string
+    required: true
+    description: 替换后的段落文本
+defaults:
+  paragraph: 1
+  text: 替换后的段落内容。
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: select_paragraph
+    tool: desktop_select_paragraph
+    args:
+      paragraph: "{paragraph}"
+      focus_document_first: true
+  - name: type_replacement
+    tool: desktop_type_text
+    args:
+      text: "{text}"
+      focus_document_first: false
+  - name: restore_paragraph_break
+    tool: desktop_press
+    args:
+      key: Enter
+fallback:
+  planner: true
+  windows: true

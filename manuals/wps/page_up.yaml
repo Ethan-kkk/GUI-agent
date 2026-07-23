@@ -1,0 +1,16 @@
+task_name: wps_page_up
+description: WPS 当前文档向上翻一页（PageUp）。用于长文档浏览，不用于精确段落定位。
+platform: desktop
+args_schema: {}
+defaults: {}
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: page_up
+    tool: desktop_press
+    args:
+      key: PageUp
+fallback:
+  planner: true
+  windows: true

@@ -1,0 +1,168 @@
+task_name: wps_stage2_report_e2e
+description: WPS 二阶段报告端到端流程：打开/新建文字，写入基础报告，替换指定段落，追加附录，设置标题/正文格式，保存 DOCX 并导出 PDF。
+platform: desktop
+args_schema:
+  save_path:
+    type: string
+    required: true
+  pdf_path:
+    type: string
+    required: true
+  exe:
+    type: string
+    required: false
+  fresh_wps:
+    type: boolean
+    required: false
+defaults:
+  title: 桌面自动化实践报告
+  subtitle: —— 基于操作手册增强型 GUI Agent 的阶段性验证
+  section1_heading: 背景与目标
+  section1_body: 本报告用于验证 GUI Agent 在 WPS 桌面端完成真实办公任务的基础能力，包括打开客户端、新建文字文档、写入报告内容、设置常见格式、保存文档并导出 PDF。
+  section2_heading: 实施方案
+  section2_body: 系统采用操作手册优先的方式组织桌面自动化步骤。WPS 领域知识沉淀在手册和应用适配层中，通用桌面工具只负责窗口、键盘、选择和控件操作。
+  section3_heading: 阶段成果
+  section3_body: 初始成果段落，稍后会被替换，用于验证长文档中的段落级编辑能力。
+  conclusion_heading: 结论
+  conclusion_body: 当前阶段已经形成基础报告生成闭环，能够支撑二阶段 WPS 任务目标，并为后续更多桌面应用适配提供可复用模式。
+  replacement_text: 阶段成果正文已被替换：系统已经完成打开 WPS、新建报告、写入结构化内容、修改指定段落、追加补充说明、设置基础格式、保存并导出 PDF 的闭环验证。
+  append_text: 附录：本段由 append_content 手册追加，用于验证长文档末尾编辑能力。
+  exe: ""
+  fresh_wps: true
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: fresh_wps
+    tool: desktop_kill_processes
+    skip_if_arg_false: fresh_wps
+    args:
+      names:
+        - wps.exe
+  - name: open_writer
+    tool: manual_run
+    args:
+      manual: wps/open_writer
+      args:
+        exe: "{exe}"
+        attach_existing: false
+  - name: new_document
+    tool: manual_run
+    args:
+      manual: wps/new_document
+  - name: write_report
+    tool: manual_run
+    args:
+      manual: wps/write_report_basics
+      args:
+        title: "{title}"
+        subtitle: "{subtitle}"
+        section1_heading: "{section1_heading}"
+        section1_body: "{section1_body}"
+        section2_heading: "{section2_heading}"
+        section2_body: "{section2_body}"
+        section3_heading: "{section3_heading}"
+        section3_body: "{section3_body}"
+        conclusion_heading: "{conclusion_heading}"
+        conclusion_body: "{conclusion_body}"
+  - name: replace_result_body
+    tool: manual_run
+    args:
+      manual: wps/replace_paragraph
+      args:
+        paragraph: 8
+        text: "{replacement_text}"
+  - name: append_appendix
+    tool: manual_run
+    args:
+      manual: wps/append_content
+      args:
+        text: "{append_text}"
+  - name: title_bold
+    tool: manual_run
+    args:
+      manual: wps/apply_bold
+      args:
+        paragraph: 1
+        select: paragraph
+  - name: title_center
+    tool: manual_run
+    args:
+      manual: wps/set_alignment_paragraph
+      args:
+        alignment: center
+        paragraph: 1
+  - name: title_size
+    tool: manual_run
+    args:
+      manual: wps/set_font_size
+      args:
+        size: "22"
+        paragraph: 1
+        select: paragraph
+  - name: title_font
+    tool: manual_run
+    args:
+      manual: wps/set_font_name
+      args:
+        font: 黑体
+        paragraph: 1
+        select: paragraph
+  - name: section1_bold
+    tool: manual_run
+    args:
+      manual: wps/apply_bold
+      args:
+        paragraph: 3
+        select: paragraph
+  - name: section2_bold
+    tool: manual_run
+    args:
+      manual: wps/apply_bold
+      args:
+        paragraph: 5
+        select: paragraph
+  - name: section3_bold
+    tool: manual_run
+    args:
+      manual: wps/apply_bold
+      args:
+        paragraph: 7
+        select: paragraph
+  - name: conclusion_bold
+    tool: manual_run
+    args:
+      manual: wps/apply_bold
+      args:
+        paragraph: 9
+        select: paragraph
+  - name: body_line_spacing
+    tool: manual_run
+    args:
+      manual: wps/set_line_spacing
+      args:
+        line_spacing: "1.5"
+        paragraph: 4
+  - name: body_first_indent
+    tool: manual_run
+    args:
+      manual: wps/set_first_line_indent
+      args:
+        paragraph: 6
+  - name: save_docx
+    tool: manual_run
+    args:
+      manual: wps/save_document
+      args:
+        save_path: "{save_path}"
+        file_type: docx
+  - name: export_pdf
+    tool: manual_run
+    args:
+      manual: wps/export_pdf
+      args:
+        pdf_path: "{pdf_path}"
+        file_type: pdf
+fallback:
+  planner: true
+  windows: true

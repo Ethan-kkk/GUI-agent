@@ -1,0 +1,26 @@
+task_name: wps_select_paragraph
+description: 选中 WPS 文档第 N 个逻辑段落。用于后续替换、删除或格式化。
+platform: desktop
+args_schema:
+  paragraph:
+    type: integer
+    required: true
+    description: 1-based 逻辑段落号
+  focus_document_first:
+    type: boolean
+    required: false
+defaults:
+  paragraph: 1
+  focus_document_first: true
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: select_paragraph
+    tool: desktop_select_paragraph
+    args:
+      paragraph: "{paragraph}"
+      focus_document_first: "{focus_document_first}"
+fallback:
+  planner: true
+  windows: true

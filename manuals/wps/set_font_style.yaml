@@ -1,0 +1,35 @@
+task_name: wps_set_font_style
+description: 字形（常规/加粗/倾斜/加粗 倾斜）。经 Ctrl+D → FontStyleList / 字形 Combo → ListItem。
+platform: desktop
+args_schema:
+  style:
+    type: string
+    required: true
+    description: 常规 | 加粗 | 倾斜 | 加粗 倾斜；或 bold/italic/bold_italic/regular
+  line:
+    type: integer
+    required: false
+  paragraph:
+    type: integer
+    required: false
+  select:
+    type: string
+    required: false
+    description: line | paragraph | all | none
+defaults:
+  line: 1
+  select: line
+selectors: {}
+human_checkpoints:
+  enabled: false
+steps:
+  - name: set_font_style
+    tool: desktop_set_font_style
+    args:
+      style: "{style}"
+      line: "{line}"
+      paragraph: "{paragraph}"
+      select: "{select}"
+fallback:
+  planner: true
+  windows: true

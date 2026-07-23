@@ -33,6 +33,21 @@ steps:
       - file_exists: "{pdf_path}"
     failure_handlers:
       - screenshot
+  - name: dismiss_export_dialogs
+    tool: desktop_dismiss_dialogs
+    args:
+      names:
+        - 关闭
+        - 关闭(C)
+        - 完成
+        - 确定
+        - OK
+      attempts: 4
+      interval_s: 0.4
+      press_esc: true
+      window_name_re: "WPS|PDF|导出|输出|完成|提示|另存为|保存"
+    safety:
+      skip_when_dry_run: true
 fallback:
   planner: true
   windows: true
