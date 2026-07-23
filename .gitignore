@@ -18,6 +18,8 @@ condaenv.*.requirements.txt
 .vscode/
 .env
 项目要求.txt
+seed_cua_best_practice/
+UI-TARS-desktop/
 
 # One-off experiment scripts kept locally
 experiments/test_*.py
