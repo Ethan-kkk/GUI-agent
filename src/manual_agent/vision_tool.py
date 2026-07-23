@@ -32,9 +32,9 @@ import win32con, win32gui
 # Doubao Seed 2.1 — Ark API configuration
 # ═══════════════════════════════════════════════════════════════════════════════
 
-ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
-ARK_MODEL = "doubao-seed-2-1-turbo-260628"
-DEFAULT_TIMEOUT = 120
+ARK_BASE_URL = os.environ.get("ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3")
+ARK_MODEL = os.environ.get("ARK_MODEL", "doubao-seed-2-1-turbo-260628")
+DEFAULT_TIMEOUT = int(os.environ.get("ARK_TIMEOUT", "120"))
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Prompt templates — exact copy from seed_cua_best_practice
