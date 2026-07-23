@@ -13,9 +13,7 @@ logs/
 !logs/.gitkeep
 !logs/wps_uia_findings.md
 artifacts/
-.claude/tmp*
-.claude/*_HEAD.py
-.claude/plans/
+.claude/
 condaenv.*.requirements.txt
 .vscode/
 .env
