@@ -27,21 +27,15 @@ def _add_task_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--dry-run", action="store_true", default=True,
                         help="只观察不执行副作用（默认开启）")
     parser.add_argument("--no-dry-run", action="store_true",
-                        help="允许执行副作用")
-    parser.add_argument("--explicit-publish", action="store_true",
-                        help="允许真实发布文章")
-    parser.add_argument("--confirm-comment", action="store_true",
-                        help="允许真实发表评论")
-    parser.add_argument("--confirm-social", action="store_true",
-                        help="允许真实点赞/收藏/赞同")
+                        help="允许执行副作用（发布/评论/点赞等；默认 dry-run 跳过）")
     parser.add_argument("--headless", action="store_true",
                         help="无头模式（不显示浏览器窗口）")
     parser.add_argument("--user-data-dir", default=None,
                         help="浏览器用户数据目录（持久化登录态）")
     parser.add_argument("--timeout-ms", type=int, default=60000,
                         help="操作超时（毫秒）")
-    parser.add_argument("--max-rounds", type=int, default=20,
-                        help="最大对话轮数")
+    parser.add_argument("--max-rounds", type=int, default=50,
+                        help="最大对话轮数（默认 50）")
     parser.add_argument("--no-manual", action="store_true",
                         help="忽略所有手册，纯 ReAct 模式（用于对照实验）")
     parser.add_argument("--keep-open", action="store_true",
@@ -69,9 +63,6 @@ async def _run_task(args: argparse.Namespace) -> None:
 
     options = AgentOptions(
         dry_run=dry_run,
-        explicit_publish=args.explicit_publish,
-        confirm_comment=args.confirm_comment,
-        confirm_social=args.confirm_social,
         headless=args.headless,
         user_data_dir=args.user_data_dir or Path(".browser-data/manual-agent"),
         timeout_ms=args.timeout_ms,
@@ -266,7 +257,7 @@ async def main():
 Examples:
   python -m manual_agent.cli "在知乎搜索AI Agent"
   python -m manual_agent.cli --dry-run "在知乎搜索AI Agent并收藏第一篇文章"
-  python -m manual_agent.cli --explicit-publish --no-dry-run "在知乎发布一篇关于AI的文章"
+  python -m manual_agent.cli --no-dry-run "在知乎发布一篇关于AI的文章"
   python -m manual_agent.cli --headless "打开GitHub"
   python -m manual_agent.cli candidates list
   python -m manual_agent.cli candidates apply-all

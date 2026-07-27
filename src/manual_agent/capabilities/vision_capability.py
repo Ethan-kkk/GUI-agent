@@ -80,6 +80,22 @@ class VisionCapability:
         duration = time.time() - start_time
         ok = result.get("ok", False)
         steps = len(result.get("steps", []))
+        raw_tokens = result.get("token_usage") or {}
+        # VisionTool uses prompt/completion/total; tolerate prompt_tokens style too.
+        token_usage = {
+            "prompt": int(
+                raw_tokens.get("prompt", raw_tokens.get("prompt_tokens", 0)) or 0
+            ),
+            "completion": int(
+                raw_tokens.get("completion", raw_tokens.get("completion_tokens", 0))
+                or 0
+            ),
+            "total": int(
+                raw_tokens.get("total", raw_tokens.get("total_tokens", 0)) or 0
+            ),
+        }
+        if not token_usage["total"]:
+            token_usage["total"] = token_usage["prompt"] + token_usage["completion"]
 
         return CapabilityResult(
             success=ok,
@@ -95,12 +111,14 @@ class VisionCapability:
                 "done_reason": result.get("done_reason", ""),
                 "final_message": result.get("final_message", ""),
                 "error": result.get("error", ""),
+                "token_usage": token_usage,
             },
             errors=(
                 [{"phase": "vision_run", "error": result.get("error", "")}]
                 if not ok and result.get("error")
                 else []
             ),
+            token_usage=token_usage,
         )
 
     def _run_sync(self, task: str) -> dict[str, Any]:

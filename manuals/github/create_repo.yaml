@@ -81,7 +81,6 @@ steps:
   post_click_wait_ms: 3000
   safety:
     skip_when_dry_run: true
-    confirm_arg: confirm_create
   success_conditions:
   - url_not_contains: /new
   failure_handlers:

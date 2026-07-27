@@ -1,14 +1,10 @@
 task_name: zhihu_comment
-description: 在知乎文章页发表评论。需要提供评论内容，且必须通过 --confirm-comment 确认。
+description: 在知乎文章页发表评论。需要提供评论内容。真实提交仅由 dry_run 控制（--no-dry-run 才发表）。
 args_schema:
   comment_text:
     type: string
     required: true
     description: 评论内容
-  confirm_comment:
-    type: boolean
-    required: false
-    description: 确认发表评论（CLI 传 --confirm-comment）
 selectors:
   comment_entry:
     primary: button:has-text("评论")
@@ -30,8 +26,6 @@ selectors:
     - button:has-text("发布评论")
     - button:has-text("发表评论")
     - '[role="button"]:has-text("发布")'
-safety:
-  comment_requires: confirm_comment
 steps:
 - name: detect_comment_entry
   tool: browser_wait_for_selector
@@ -45,7 +39,6 @@ steps:
   selector_key: comment_entry
   safety:
     skip_when_dry_run: true
-    confirm_arg: confirm_comment
   failure_handlers:
   - screenshot
 - name: fill_comment
@@ -54,7 +47,6 @@ steps:
   value_template: "{comment_text}"
   safety:
     skip_when_dry_run: true
-    confirm_arg: confirm_comment
   failure_handlers:
   - screenshot
 - name: submit_comment
@@ -62,6 +54,5 @@ steps:
   selector_key: comment_submit
   safety:
     skip_when_dry_run: true
-    confirm_arg: confirm_comment
   failure_handlers:
   - screenshot

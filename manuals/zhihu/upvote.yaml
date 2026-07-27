@@ -55,7 +55,6 @@ steps:
   post_action_wait_ms: 1000
   safety:
     skip_when_dry_run: true
-    confirm_arg: confirm_social
   success_conditions:
   - state_is: "{desired_state}"
   failure_handlers:

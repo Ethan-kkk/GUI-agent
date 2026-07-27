@@ -4,7 +4,7 @@ manuals:
 - name: zhihu/search
   description: 打开知乎搜索页并抽取搜索结果。
 - name: zhihu/publish_article
-  description: 打开写文章页、填写标题正文、可选上传/生成配图、检测或确认发布。
+  description: 打开写文章页、填写标题正文、用 Agent 自有 generate_image（image_prompt）或 image_path 配图并上传；禁止依赖站内「AI配图」面板。检测或确认发布。
 - name: zhihu/favorite
   description: 在文章页收藏/取消收藏文章（幂等）。
 - name: zhihu/like
@@ -12,10 +12,10 @@ manuals:
 - name: zhihu/upvote
   description: 在文章页赞同/取消赞同（幂等）。
 - name: zhihu/comment
-  description: 在文章页发表评论（需 confirm_comment）。
+  description: 在文章页发表评论。
 - name: zhihu/full_benchmark
   description: 组合发文和文章页动作的 benchmark 编排手册。
 notes:
 - 不在框架代码中硬编码 zhihu_* 专用工具；领域步骤只存在于 manuals/zhihu。
 - 不记录账号、密码、cookie、一次性文章正文或未经验证成功的 selector。
-- 真实发布、评论、点赞、收藏、赞同必须通过 explicit_publish、confirm_comment、confirm_social 显式确认。
+- 真实发布 / 评论 / 点赞 / 收藏 / 赞同均由 dry_run 控制：默认 dry-run 跳过；--no-dry-run 才执行。

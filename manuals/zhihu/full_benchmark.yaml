@@ -24,9 +24,6 @@ defaults:
   image_prompt: ""
   target_url: ""
   skip_publish: false
-  explicit_publish: false
-  confirm_comment: false
-  confirm_social: false
 steps:
 - name: generate_cover_image
   tool: generate_image
@@ -45,7 +42,6 @@ steps:
     title: "{title}"
     body: "{body}"
     image_path: "{image_path}"
-    explicit_publish: "{explicit_publish}"
   output_key: publish_result
   failure_handlers:
   - screenshot
@@ -60,8 +56,6 @@ steps:
   tool: manual_run
   manual: zhihu/favorite
   skip_if_dry_run_and_missing_arg: target_url
-  args:
-    confirm_social: "{confirm_social}"
   output_key: favorite_result
   failure_handlers:
   - screenshot
@@ -71,7 +65,6 @@ steps:
   skip_if_dry_run_and_missing_arg: target_url
   args:
     comment_text: "{comment_text}"
-    confirm_comment: "{confirm_comment}"
   output_key: comment_result
   failure_handlers:
   - screenshot
@@ -79,8 +72,6 @@ steps:
   tool: manual_run
   manual: zhihu/like
   skip_if_dry_run_and_missing_arg: target_url
-  args:
-    confirm_social: "{confirm_social}"
   output_key: like_result
   failure_handlers:
   - screenshot
@@ -88,8 +79,6 @@ steps:
   tool: manual_run
   manual: zhihu/upvote
   skip_if_dry_run_and_missing_arg: target_url
-  args:
-    confirm_social: "{confirm_social}"
   output_key: upvote_result
   failure_handlers:
   - screenshot

@@ -1,5 +1,5 @@
 task_name: zhihu_publish_article
-description: 知乎写文章与发布 manual。支持自动 AI 配图（传 image_prompt="插画描述" 即可，无需传 image_path）。默认 dry_run 只填写和检测发布入口，不点击最终发布。
+description: 知乎写文章与发布 manual。配图只走 Agent 自有路径：传 image_prompt 自动 generate_image，或传 image_path 上传。不要依赖知乎站内「AI配图」。真实点击「发布」仅由 dry_run 控制：默认 dry_run 跳过发布；--no-dry-run 时会点发布。
 args_schema:
   title:
     type: string
@@ -14,15 +14,10 @@ args_schema:
     type: string
     required: false
     description: "AI 生图的提示词。如果 image_path 为空但 image_prompt 不为空，自动调用 generate_image 生成配图"
-  explicit_publish:
-    type: boolean
-    required: false
 defaults:
   title: AI Agent 如何改变桌面自动化
   body: 这是一篇由操作手册增强型 GUI Agent 自动填写的测试文章。它用于验证浏览器自动化、操作手册执行、日志记录和安全 dry-run 机制。
   write_url: https://zhuanlan.zhihu.com/write
-safety:
-  publish_requires: explicit_publish
 selectors:
   editor_hint:
     primary: textarea[placeholder*="标题"]
@@ -50,10 +45,14 @@ selectors:
     - button_then_input:button[title*="图片"] -> input[type="file"][accept*="image"]
     - input[type="file"][accept*="image"]
     - input[type="file"]
+  # Prefer enabled primary button; disabled fallback only for presence checks.
   publish_button:
-    primary: button:text-is("发布")
+    primary: 'button:text-is("发布"):not([disabled])'
     fallback:
-    - button:has-text("发布"):not(:has-text("发布设置"))
+    - 'button.Button--primary:has-text("发布"):not([disabled])'
+    - 'button:has-text("发布"):not(:has-text("发布设置")):not([disabled])'
+    - 'button:text-is("发布")'
+    - 'button:has-text("发布"):not(:has-text("发布设置"))'
     - '[role="button"]:text-is("发布")'
     - button[aria-label="发布"]
 steps:
@@ -85,6 +84,7 @@ steps:
   tool: browser_fill_selector
   selector_key: title
   value_template: "{title}"
+  post_fill_wait_ms: 500
   success_conditions:
   - selector_visible: title
   failure_handlers:
@@ -93,6 +93,7 @@ steps:
   tool: browser_fill_selector
   selector_key: body
   value_template: "{body}"
+  post_fill_wait_ms: 1200
   success_conditions:
   - selector_visible: body
   failure_handlers:
@@ -104,20 +105,44 @@ steps:
   skip_if_missing_arg: image_path
   failure_handlers:
   - screenshot
-- name: detect_publish_button
+# Wait until 知乎 lights up the primary 发布 button (not just visible+disabled).
+- name: wait_publish_enabled
   tool: browser_wait_for_selector
   selector_key: publish_button
+  timeout_ms: 20000
   success_conditions:
   - selector_visible: publish_button
   failure_handlers:
   - screenshot
+# Refresh snapshot so click_text_ref can use the same path that worked in ReAct round 13.
+- name: observe_before_publish
+  tool: browser_observe
+  max_text_chars: 4000
+  max_elements: 80
+# Primary publish path (proven): snapshot text-ref click on 「发布」.
 - name: publish_article
-  tool: browser_click_selector
-  selector_key: publish_button
-  post_click_wait_ms: 5000
+  tool: browser_click_text_ref
+  text_template: 发布
+  post_click_wait_ms: 4000
   output_key: published_url
   safety:
     skip_when_dry_run: true
-    confirm_arg: explicit_publish
+  failure_handlers:
+  - screenshot
+# Fallback only if still on write/edit URL after text-ref click.
+- name: publish_article_selector_fallback
+  tool: browser_click_selector
+  selector_key: publish_button
+  # Only when still on editor (write or .../edit); skip after successful leave to /p/id
+  skip_unless_url_contains_any:
+  - write
+  - /edit
+  wait_enabled_ms: 5000
+  force_click: true
+  timeout_ms: 8000
+  post_click_wait_ms: 4000
+  output_key: published_url
+  safety:
+    skip_when_dry_run: true
   failure_handlers:
   - screenshot

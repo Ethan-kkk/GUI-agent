@@ -63,11 +63,11 @@ playwright install chromium
 # 默认 dry-run（不执行副作用）
 python -m manual_agent.cli "在知乎搜索 AI Agent"
 
-# 真实社交操作
-python -m manual_agent.cli --no-dry-run --confirm-social "在知乎搜索 AI Agent 并收藏第一篇"
+# 真实社交操作（--no-dry-run 才会点赞/收藏等）
+python -m manual_agent.cli --no-dry-run "在知乎搜索 AI Agent 并收藏第一篇"
 
-# 发文（需显式确认发布）
-python -m manual_agent.cli --no-dry-run --explicit-publish "在知乎写一篇关于桌面自动化的文章并发布"
+# 发文（--no-dry-run 才会真实点发布）
+python -m manual_agent.cli --no-dry-run "在知乎写一篇关于桌面自动化的文章并发布"
 
 # 纯 ReAct（忽略 manuals，对照实验）
 python -m manual_agent.cli --no-manual "在知乎搜索 AI Agent"
@@ -89,9 +89,7 @@ python -m manual_agent.cli candidates reject <id前缀>
 
 | 参数 | 含义 |
 |------|------|
-| `--dry-run` / `--no-dry-run` | 默认 dry-run；加 `--no-dry-run` 才执行副作用 |
-| `--explicit-publish` | 允许真实发布 |
-| `--confirm-comment` / `--confirm-social` | 允许真实评论 / 点赞收藏赞同 |
+| `--dry-run` / `--no-dry-run` | 默认 dry-run；加 `--no-dry-run` 才执行副作用（发布/评论/点赞等） |
 | `--desktop` | 启用 DesktopTool + WPS capability |
 | `--no-manual` | 忽略 manuals（纯 ReAct / 消融） |
 | `--auto-apply-manuals` | 任务成功后自动 apply 新手册候选（不覆盖已有） |
@@ -159,8 +157,7 @@ scripts/                   # smoke / 包装脚本
 
 ## 安全与副作用
 
-- 默认 **dry-run**：有副作用的 click/fill/press/发布等会跳过并标记 `dry_run_skipped`。
-- 真实发布 / 评论 / 社交按钮需分别加 `--explicit-publish` / `--confirm-comment` / `--confirm-social`。
+- 默认 **dry-run**：有副作用的 click/fill/press/发布/评论/点赞等会跳过并标记 `dry_run_skipped`；`--no-dry-run` 才真实执行。
 - 检测到登录、验证码、安全验证时返回 `needs_human` / `blocked`，暂停等人处理，**不**自动绕过。
 
 ## 日志

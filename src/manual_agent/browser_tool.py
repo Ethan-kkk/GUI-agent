@@ -607,12 +607,28 @@ class BrowserTool:
 
         self.context.set_default_timeout(self.config.default_timeout_ms)
         self.page = await self._pick_working_page()
+        await self._close_extra_blank_pages(keep=self.page)
 
     @staticmethod
     def _is_external_noise_url(url: str) -> bool:
         """Tabs opened by mis-clicks (ICP/备案) — never treat as the automation target."""
         u = (url or "").lower()
         return "miit.gov.cn" in u
+
+    async def _close_extra_blank_pages(self, keep: Any | None = None) -> None:
+        """Close leftover about:blank tabs so the window doesn't look like a robot opened junk."""
+        if not self.context:
+            return
+        keep = keep or self.page
+        for p in list(self.context.pages):
+            if p is keep:
+                continue
+            url = p.url or ""
+            if url in ("about:blank", ""):
+                try:
+                    await p.close()
+                except Exception:
+                    pass
 
     async def _pick_working_page(self) -> Any:
         """Choose a page for automation; avoid stale about:blank or wrong-site restored tabs."""
@@ -673,6 +689,7 @@ class BrowserTool:
                     per_timeout = min(per_timeout, _GOTO_COMMIT_MAX_MS)
                 try:
                     await page.goto(url, wait_until=wu, timeout=per_timeout)
+                    await self._close_extra_blank_pages(keep=page)
                     return page.url
                 except Exception as exc:
                     last_exc = exc

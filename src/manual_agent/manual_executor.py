@@ -551,7 +551,27 @@ class ManualRunner:
 
         if tool_name == "browser_click_selector":
             selector, locator, fallback_index = await self._resolve_locator(manual, step, context)
-            await locator.click(timeout=self._interaction_timeout_ms(step))
+            wait_enabled_ms = int(step.get("wait_enabled_ms") or 0)
+            if wait_enabled_ms > 0:
+                try:
+                    # Prefer an enabled match of the same selector when possible.
+                    enabled_sel = selector
+                    if ":not([disabled])" not in selector and "button" in selector.lower():
+                        enabled_sel = f"{selector}:not([disabled])"
+                    await self.browser.page.locator(enabled_sel).first.wait_for(
+                        state="visible",
+                        timeout=wait_enabled_ms,
+                    )
+                    locator = self.browser.page.locator(enabled_sel).first
+                    selector = enabled_sel
+                except Exception:
+                    # Button may stay disabled if content not recognized — still try robust click paths.
+                    self.logger.warning(
+                        "wait_enabled timed out for %s after %sms; continuing with robust click",
+                        selector,
+                        wait_enabled_ms,
+                    )
+            await self._click_locator_robust(locator, selector, step)
             if step.get("post_click_wait_ms"):
                 await self.browser.page.wait_for_timeout(int(step["post_click_wait_ms"]))
             if step.get("output_key"):
@@ -575,8 +595,26 @@ class ManualRunner:
             text = self._step_arg(step, context, "text", "text_template")
             if not text:
                 raise ValueError(f"browser_click_text_ref step missing text: {step.get('name')}")
-            info = await self.browser.click_by_text(str(text))
-            return {"selector_used": f"text_ref:{text}", "element_info": info}
+            # click_by_text needs a fresh observe() cache (same path as successful ReAct retries).
+            if not getattr(self.browser, "_last_elements", None):
+                await self.browser.observe(
+                    max_text_chars=int(step.get("max_text_chars") or self.config.max_observe_text_chars),
+                    max_elements=int(step.get("max_elements") or self.config.max_observe_elements),
+                )
+            info = await self.browser.click_by_text(
+                str(text),
+                class_contains=self._step_arg(step, context, "class_contains"),
+                intent=self._step_arg(step, context, "intent"),
+            )
+            if step.get("post_click_wait_ms"):
+                await self.browser.page.wait_for_timeout(int(step["post_click_wait_ms"]))
+            if step.get("output_key"):
+                outputs[str(step["output_key"])] = self.browser.page.url
+            return {
+                "selector_used": f"text_ref:{text}",
+                "element_info": info,
+                "current_url": self.browser.page.url,
+            }
 
         if tool_name == "browser_fill_selector":
             selector, locator, fallback_index = await self._resolve_locator(manual, step, context)
@@ -1361,6 +1399,35 @@ class ManualRunner:
             and not context.get(str(dry_run_missing_arg))
         ):
             return {"skipped": True, "reason": f"dry_run_missing_arg:{dry_run_missing_arg}"}
+        # Generic URL gates (site-agnostic): skip secondary steps once navigation already happened.
+        url_now = ""
+        try:
+            if self.browser and self.browser.page:
+                url_now = self.browser.page.url or ""
+        except Exception:
+            url_now = ""
+        if step.get("skip_if_url_contains") and str(step["skip_if_url_contains"]) in url_now:
+            return {
+                "skipped": True,
+                "reason": f"url_contains:{step['skip_if_url_contains']}",
+                "current_url": url_now,
+            }
+        if step.get("skip_if_url_not_contains") and str(step["skip_if_url_not_contains"]) not in url_now:
+            return {
+                "skipped": True,
+                "reason": f"url_not_contains:{step['skip_if_url_not_contains']}",
+                "current_url": url_now,
+            }
+        # Skip when current URL matches none of the listed substrings (still on target surface).
+        need_any = step.get("skip_unless_url_contains_any")
+        if need_any:
+            needles = need_any if isinstance(need_any, list) else [need_any]
+            if not any(str(n) in url_now for n in needles if n):
+                return {
+                    "skipped": True,
+                    "reason": f"url_misses_all:{needles}",
+                    "current_url": url_now,
+                }
         return None
 
     async def _maybe_safety_skip(
@@ -1687,17 +1754,43 @@ class ManualRunner:
 
         if is_ce:
             await self.browser.fill_cdp(locator, text)
+            # Nudge SPA editors (Draft.js etc.) so publish buttons leave disabled.
+            try:
+                await locator.evaluate(
+                    """el => {
+                      el.dispatchEvent(new InputEvent('input', {bubbles: true, data: el.innerText || ''}));
+                      el.dispatchEvent(new Event('change', {bubbles: true}));
+                      el.blur();
+                    }"""
+                )
+            except Exception:
+                pass
+            settle_ms = int(step.get("post_fill_wait_ms") or 300)
+            if settle_ms > 0 and self.browser and self.browser.page:
+                await self.browser.page.wait_for_timeout(settle_ms)
             return
 
         try:
             await locator.fill(text, timeout=self._interaction_timeout_ms(step))
-            return
         except Exception:
             import sys
             select_all = "Meta+A" if sys.platform == "darwin" else "Control+A"
             await locator.click(timeout=self._interaction_timeout_ms(step))
             await self.browser.page.keyboard.press(select_all)
             await self.browser.page.keyboard.insert_text(text)
+        try:
+            await locator.evaluate(
+                """el => {
+                  el.dispatchEvent(new Event('input', {bubbles: true}));
+                  el.dispatchEvent(new Event('change', {bubbles: true}));
+                  el.blur();
+                }"""
+            )
+        except Exception:
+            pass
+        settle_ms = int(step.get("post_fill_wait_ms") or 300)
+        if settle_ms > 0 and self.browser and self.browser.page:
+            await self.browser.page.wait_for_timeout(settle_ms)
 
     def _state_matches(
         self,
@@ -2270,6 +2363,39 @@ class ManualRunner:
         if step and step.get("timeout_ms"):
             return int(step["timeout_ms"])
         return min(self.config.timeout_ms, 5000)
+
+    async def _click_locator_robust(
+        self,
+        locator: Any,
+        selector: str,
+        step: dict[str, Any],
+    ) -> None:
+        """Click with normal → force → CDP fallbacks (disabled/overlay-prone buttons)."""
+        timeout = self._interaction_timeout_ms(step)
+        force = bool(step.get("force_click") or step.get("force"))
+        last_exc: Exception | None = None
+        try:
+            await locator.click(timeout=timeout, force=force)
+            return
+        except Exception as exc:
+            last_exc = exc
+            self.logger.info("normal click failed for %s: %s", selector[:80], str(exc)[:120])
+        if not force:
+            try:
+                await locator.click(timeout=min(timeout, 3000), force=True)
+                return
+            except Exception as exc:
+                last_exc = exc
+                self.logger.info("force click failed for %s: %s", selector[:80], str(exc)[:120])
+        # CDP coordinate click bypasses Playwright actionability (disabled still may no-op site-side).
+        try:
+            await self.browser.click_element(selector)
+            return
+        except Exception as exc:
+            last_exc = exc
+        raise RuntimeError(
+            f"All click strategies failed for {selector!r}: {last_exc}"
+        ) from last_exc
 
     @staticmethod
     def _split_button_then_input(selector: str) -> tuple[str, str]:

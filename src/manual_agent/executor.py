@@ -83,6 +83,40 @@ class Executor:
             self.desktop = DesktopTool()
         return self.desktop
 
+    # Site built-in AI illustration UIs — agent must use generate_image / manual upload instead.
+    # Keep this tight: do NOT block "创作助手" alone (closing the sidebar is legitimate).
+    _SITE_AI_IMAGE_CLICK_BLOCKLIST = (
+        "ai配图",
+        "智能配图",
+        "一键配图",
+        "ai 配图",
+    )
+
+    def _blocked_site_ai_image_click(
+        self,
+        *,
+        text: str = "",
+        class_contains: str | None = None,
+        selector: str = "",
+    ) -> ExecutionResult | None:
+        """Reject clicks that open third-party page AI-image panels."""
+        blob = " ".join(
+            x for x in (text or "", class_contains or "", selector or "") if x
+        ).lower()
+        if not blob:
+            return None
+        # Don't block generic "上传图片" alone — manual may need it; only AI 配图 style entries.
+        hit = next((k for k in self._SITE_AI_IMAGE_CLICK_BLOCKLIST if k in blob), None)
+        if not hit:
+            return None
+        msg = (
+            f"已拦截站内配图入口点击（匹配「{hit}」）。"
+            "配图请用 generate_image 或 zhihu/publish_article 的 image_prompt/image_path，"
+            "不要操作页面「AI配图/创作助手」面板。"
+        )
+        self.logger.warning(msg)
+        return ExecutionResult(status=StepStatus.FAILED, message=msg)
+
     async def execute(
         self,
         step: dict[str, Any],
@@ -267,15 +301,6 @@ class Executor:
         if options is not None:
             dry_run = getattr(options, "dry_run", dry_run)
 
-        # Inject confirm flags from options
-        if options is not None:
-            if getattr(options, "explicit_publish", False):
-                args.setdefault("explicit_publish", True)
-            if getattr(options, "confirm_comment", False):
-                args.setdefault("confirm_comment", True)
-            if getattr(options, "confirm_social", False):
-                args.setdefault("confirm_social", True)
-
         # Inject user inputs
         if context is not None and context.user_inputs:
             # Use the most recent user input if the manual needs content
@@ -383,6 +408,9 @@ class Executor:
 
         elif tool_name == "browser_click_text":
             text = args.get("text", "")
+            blocked = self._blocked_site_ai_image_click(text=text)
+            if blocked:
+                return blocked
             exact = args.get("exact", False)
             await self.browser.click_text(text, exact=exact)
             return ExecutionResult(
@@ -393,6 +421,12 @@ class Executor:
 
         elif tool_name == "browser_click_text_ref":
             text = args.get("text", "")
+            blocked = self._blocked_site_ai_image_click(
+                text=text,
+                class_contains=args.get("class_contains"),
+            )
+            if blocked:
+                return blocked
             info = await self.browser.click_by_text(
                 text,
                 class_contains=args.get("class_contains"),
@@ -406,6 +440,9 @@ class Executor:
 
         elif tool_name == "browser_click_selector":
             selector = args.get("selector", "")
+            blocked = self._blocked_site_ai_image_click(selector=selector)
+            if blocked:
+                return blocked
             await self.browser.click(selector)
             return ExecutionResult(
                 status=StepStatus.OK,

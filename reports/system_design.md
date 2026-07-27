@@ -312,9 +312,9 @@ conda activate manual-agent
 
 # 浏览器（默认 dry-run）
 python -m manual_agent.cli "在知乎搜索 AI Agent"
-python -m manual_agent.cli --no-dry-run --confirm-social "搜索xxx并收藏第一篇"
-python -m manual_agent.cli --no-dry-run --explicit-publish "在知乎写文章并发布"
-python -m manual_agent.cli --no-manual --no-dry-run --confirm-social "..."  # 消融
+python -m manual_agent.cli --no-dry-run "搜索xxx并收藏第一篇"
+python -m manual_agent.cli --no-dry-run "在知乎写文章并发布"
+python -m manual_agent.cli --no-manual --no-dry-run "..."  # 消融
 
 # 桌面 WPS
 python -m manual_agent.cli --desktop --dry-run --non-interactive \

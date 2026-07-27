@@ -149,11 +149,8 @@ class AgentResult:
 
 @dataclass
 class AgentOptions:
-    max_rounds: int = 15
+    max_rounds: int = 50
     dry_run: bool = True
-    explicit_publish: bool = False
-    confirm_comment: bool = False
-    confirm_social: bool = False
     headless: bool = False
     user_data_dir: str | Path = PROJECT_ROOT / ".browser-data" / "manual-agent"
     timeout_ms: int = 60000
@@ -257,13 +254,28 @@ class Agent:
             await self.interaction.notify(
                 "任务完成。" if capability_result.success else f"任务未完成：{capability_result.message}"
             )
+            # Merge planner tokens (e.g. WPS DocumentSpec) with capability tokens
+            # (e.g. Vision CUA). Capability path previously only reported planner
+            # usage, so pure vision runs always showed Token: 0.
+            total_tokens = dict(self.planner.token_usage or {})
+            cap_tokens = getattr(capability_result, "token_usage", None) or {}
+            if not cap_tokens and isinstance(capability_result.data, dict):
+                cap_tokens = capability_result.data.get("token_usage") or {}
+            for k in ("prompt", "completion", "total"):
+                total_tokens[k] = int(total_tokens.get(k, 0) or 0) + int(
+                    cap_tokens.get(k, 0) or 0
+                )
+            if not total_tokens.get("total"):
+                total_tokens["total"] = int(total_tokens.get("prompt", 0) or 0) + int(
+                    total_tokens.get("completion", 0) or 0
+                )
             return AgentResult(
                 success=capability_result.success,
                 rounds=1,
                 duration_seconds=time.time() - start_time,
                 results=[result_dict],
                 errors=capability_result.errors,
-                token_usage=dict(self.planner.token_usage),
+                token_usage=total_tokens,
                 status=capability_result.status,
                 mode=f"capability:{capability_result.capability_name}",
             )
@@ -417,9 +429,9 @@ class Agent:
                             "status": "hint",
                             "message": (
                                 "系统提示：已连续多次失败或空转观察。请换策略："
-                                "用 intent=like/favorite/comment 或 class_contains 点击；"
-                                "用 data-sr-id 选择器；不要连续 observe；"
-                                "不要去掉 URL 查询参数重开当前页。"
+                                "优先 browser_click_selector + 可交互列表的 [data-sr-id] 或 :not([disabled])；"
+                                "用 intent=like|favorite 或 class_contains 点图标按钮；"
+                                "不要连续 observe；不要去掉 URL 查询参数重开当前页。"
                             ),
                         },
                     })
